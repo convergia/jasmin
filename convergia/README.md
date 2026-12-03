@@ -30,6 +30,7 @@ $candidateCommit = git rev-parse HEAD
 docker build --build-arg "SOURCE_COMMIT=$candidateCommit" -f convergia/Dockerfile -t convergia-jasmin-candidate:local .
 python convergia/test_upstream_watch.py
 python convergia/test_relax_twisted_pin.py
+docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_content_entry_points.py
 python convergia/qualification/scripts/test-gateway-qualification.py
 python convergia/qualification/scripts/qualify-gateway.py
 ```

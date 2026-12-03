@@ -43,3 +43,16 @@ Regression: `python convergia/test_relax_twisted_pin.py`, image build with
 `pip check`, plus the isolated suite.
 Retirement: remove when releases of both packages accept Twisted 26 or later,
 or when upstream Jasmin moves to such releases and the full suite passes.
+
+## Plugin lookup without pkg_resources
+
+Base: Jasmin 0.11.1. File: jasmin/managers/content.py.
+setuptools 81 and later no longer ship pkg_resources, and JE-DT1 raises
+setuptools to 84.2.1 to clear published advisories. The msgid plugin lookup
+now uses `importlib.metadata.entry_points(group=..., name=...)`, as upstream
+did in https://github.com/jookies/jasmin/commit/776df8e6 (only the lookup is
+backported). Behavior is unchanged: the first registered `jasmin.content`
+`msgid` entry point replaces the default UUID generator.
+Regression: `python convergia/test_content_entry_points.py` inside the image,
+plus the isolated suite.
+Retirement: drop when equivalent upstream source is adopted.

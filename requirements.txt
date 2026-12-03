@@ -1,8 +1,8 @@
-pyasn1~=0.5.0
+pyasn1~=0.6.5
 
-# @TODO: Upgrade on dependabot issue
-# https://github.com/jookies/jasmin/security/dependabot/19
-Twisted~=23.10.0
+# Convergia fork: raised to clear published advisories (JE-DT1). txAMQP3 and
+# smpp.twisted3 are rebuilt with a widened Twisted pin; see convergia/patches.md.
+Twisted~=26.10.0
 
 treq~=23.11.0
 pyparsing~=3.1.1
@@ -19,10 +19,9 @@ smpp.pdu3~=0.6
 smpp.twisted3~=0.8
 python-messaging~=0.5.13
 
-# Upgrade to min. 41.0.5
-# https://github.com/jookies/jasmin/security/dependabot/19
-cryptography~=41.0.5
-pyopenssl~=23.3.0
+# Convergia fork: raised to clear published advisories (JE-DT1).
+cryptography~=51.0.0
+pyopenssl~=26.5.1
 
 # Added in 0.9rc16:
 celery~=5.3.5
@@ -30,7 +29,7 @@ redis~=5.0.1
 
 # Upgraded on dependabot issue
 # https://github.com/jookies/jasmin/security/dependabot/14
-requests~=2.31.0
+requests~=2.34.2
 
 # For REST API
 python-mimeparse~=1.6.0

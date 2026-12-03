@@ -26,3 +26,20 @@ password from a peer is now parsed and then judged by authentication.
 Regression: `python convergia/test_bind_password.py`, plus the isolated suite.
 Retirement: remove when the PDU library accepts a configurable size and the
 full qualification suite passes without this module.
+
+## Widened Twisted requirement in txAMQP3 and smpp.twisted3
+
+Base: txAMQP3 0.9.4 and smpp.twisted3 0.8, the latest published releases.
+Both declare `Twisted~=23.10.0` in package metadata. The fork runs Twisted
+26.10.0 to clear published advisories, three of which reach Jasmin: HTTP
+pipelining order and CR/LF header handling in the HTTP API server, and the
+telnet buffer used by jcli. The image build downloads both sdists with
+`--require-hashes` (convergia/requirements-twisted-sdists.txt), changes that
+one requirement to `Twisted>=23.10.0,<27` with convergia/relax_twisted_pin.py,
+checks the built wheel metadata and reinstalls them before `pip check`.
+No package code changes. Twisted names used by Jasmin and both packages were
+checked statically against Twisted 26.10.0 with no removals found.
+Regression: `python convergia/test_relax_twisted_pin.py`, image build with
+`pip check`, plus the isolated suite.
+Retirement: remove when releases of both packages accept Twisted 26 or later,
+or when upstream Jasmin moves to such releases and the full suite passes.

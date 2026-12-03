@@ -1,0 +1,4 @@
+# Rebuilt by relax_twisted_pin.py with a widened Twisted requirement.
+# Versions must match requirements.txt; hashes are the published PyPI sdists.
+txAMQP3==0.9.4 --hash=sha256:577f06c98125cf5af2040dbb701282ecaf2cac49e3d4db9f7f82397b655155b7
+smpp.twisted3==0.8 --hash=sha256:f172f1c37ea3653db2fed258990b27f94c2f4f8897715aef5c2e04c9cb1bec56

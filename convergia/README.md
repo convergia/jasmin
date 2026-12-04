@@ -29,9 +29,18 @@ Linux Docker engine with Compose v2. From this repository root:
 $candidateCommit = git rev-parse HEAD
 docker build --build-arg "SOURCE_COMMIT=$candidateCommit" -f convergia/Dockerfile -t convergia-jasmin-candidate:local .
 python convergia/test_upstream_watch.py
+python convergia/test_relax_twisted_pin.py
+docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_content_entry_points.py
 python convergia/qualification/scripts/test-gateway-qualification.py
 python convergia/qualification/scripts/qualify-gateway.py
+python convergia/qualification/scripts/api-smoke.py
 ```
+
+api-smoke.py runs four HTTP API checks in the same private lab: single GSM and
+UCS2 sends as form POSTs with hex content, a three-part send as JSON POSTs
+carrying SAR TLVs, and a wrong password refused. Each send asks for level 3
+POST receipts; the checks require an exact MT at the SMSC fixture and a final
+DELIVRD receipt with the send ID. Exit codes match qualify-gateway.py.
 
 On Linux/macOS pass the output of git rev-parse HEAD as SOURCE_COMMIT.
 Use a clean reviewed checkout. Record exact commit and image identity with
@@ -55,8 +64,11 @@ Install pip-audit==2.9.0 in a separate tooling virtual environment, then run:
 pip-audit --no-deps --disable-pip -r convergia/requirements.txt --format json --output convergia/dependency-audit.json
 ```
 
-The initial audit found 24 known vulnerabilities across 7 pinned packages.
-Assess the findings; they do not establish exploitability or cover all OS,
+The initial audit found 24 known vulnerabilities across 7 pinned packages;
+by 2026-12-03 the same pins had 37 across 8. The JE-DT1 upgrades (Twisted
+26.10, cryptography 51, pyOpenSSL 26.5, pyasn1 0.6.5, requests 2.34,
+certifi, setuptools, wheel) leave no known finding at that date. Also audit
+convergia/requirements-twisted-sdists.txt. Assess any new findings; they do not establish exploitability or cover all OS,
 RabbitMQ or Redis vulnerabilities.
 
 ## Check upstream manually

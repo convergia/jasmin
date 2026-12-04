@@ -13,6 +13,7 @@
   "adaptations": [
     "Only Console class retained from setup-cmi-bind-only.py; all cloud/secret provisioning code omitted.",
     "Candidate Dockerfile and prepare.py record source-built engine, never patch installed engine.",
-    "Compose lab image name changed to avoid replacing the local baseline image."
+    "Compose lab image name changed to avoid replacing the local baseline image.",
+    "Fork-only additions, not in the snapshot: tools/gateway-qualification/api_smoke.py and scripts/api-smoke.py (HTTP API smoke in the same private lab)."
   ]
 }

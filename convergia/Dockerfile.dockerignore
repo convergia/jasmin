@@ -5,6 +5,8 @@
 !misc/**
 !convergia/
 !convergia/requirements.txt
+!convergia/requirements-twisted-sdists.txt
+!convergia/relax_twisted_pin.py
 !setup.py
 !MANIFEST.in
 !README.rst

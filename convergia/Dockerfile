@@ -6,6 +6,13 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 WORKDIR /src
 COPY convergia/requirements.txt /build/requirements.txt
 RUN pip install --no-cache-dir --no-deps -r /build/requirements.txt
+# txAMQP3 and smpp.twisted3 pin Twisted~=23.10.0 in metadata only; rebuild them
+# from hash-checked sdists with a widened pin (convergia/patches.md).
+COPY convergia/requirements-twisted-sdists.txt convergia/relax_twisted_pin.py /build/
+RUN pip download --no-cache-dir --no-deps --no-binary :all: --no-build-isolation --require-hashes \
+        -r /build/requirements-twisted-sdists.txt -d /build/sdists \
+    && python /build/relax_twisted_pin.py /build/sdists /build/relaxed-wheels \
+    && pip install --no-cache-dir --no-deps --force-reinstall /build/relaxed-wheels/*.whl
 COPY jasmin ./jasmin
 COPY misc ./misc
 COPY setup.py MANIFEST.in README.rst LICENSE requirements.txt requirements-test.txt ./

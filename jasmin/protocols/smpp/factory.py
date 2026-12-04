@@ -338,6 +338,7 @@ class SMPPServerFactory(_SMPPServerFactory):
         else:
             return self.submit_sm_post_interception(routable=routable, system_id=system_id, proto=proto)
 
+    @defer.inlineCallbacks
     def submit_sm_post_interception(self, *args, **kw):
         """This event handler will deliver the submit_sm to the right smppc connector.
         Note that Jasmin deliver submit_sm messages like this:
@@ -480,7 +481,8 @@ class SMPPServerFactory(_SMPPServerFactory):
             ########################################################
             # Send SubmitSmPDU through smpp client manager PB server
             self.log.debug("Connector '%s' is set to be a route for this SubmitSmPDU", routedConnector.cid)
-            c = self.SMPPClientManagerPB.perspective_submit_sm(
+            # Fires once the broker confirms it stored the message
+            c = yield self.SMPPClientManagerPB.perspective_submit_sm(
                 uid=routable.user.uid,
                 cid=routedConnector.cid,
                 SubmitSmPDU=routable.pdu,
@@ -489,17 +491,13 @@ class SMPPServerFactory(_SMPPServerFactory):
                 pickled=False,
                 source_connector=proto)
 
-            if not hasattr(c, 'result'):
-                self.log.error('Failed to send SubmitSmPDU to [cid:%s], got: %s', routedConnector.cid, c)
-                raise SubmitSmRoutingError()
-
             # Build final response
-            if not c.result:
+            if not c:
                 self.log.error('Failed to send SubmitSmPDU to [cid:%s]', routedConnector.cid)
                 raise SubmitSmRoutingError()
 
             # Otherwise, message_id is defined on ESME_ROK
-            message_id = c.result
+            message_id = c
         except (SubmitSmInterceptionError, SubmitSmInterceptionSuccess, InterceptorRunError,
                 SubmitSmRouteNotFoundError, SubmitSmThroughputExceededError, SubmitSmChargingError,
                 SubmitSmRoutingError) as e:

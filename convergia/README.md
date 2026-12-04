@@ -31,6 +31,7 @@ docker build --build-arg "SOURCE_COMMIT=$candidateCommit" -f convergia/Dockerfil
 python convergia/test_upstream_watch.py
 python convergia/test_relax_twisted_pin.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_content_entry_points.py
+docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_broker_recovery.py
 python convergia/qualification/scripts/test-gateway-qualification.py
 python convergia/qualification/scripts/qualify-gateway.py
 python convergia/qualification/scripts/api-smoke.py
@@ -41,6 +42,10 @@ UCS2 sends as form POSTs with hex content, a three-part send as JSON POSTs
 carrying SAR TLVs, and a wrong password refused. Each send asks for level 3
 POST receipts; the checks require an exact MT at the SMSC fixture and a final
 DELIVRD receipt with the send ID. Exit codes match qualify-gateway.py.
+
+test_broker_recovery.py checks publisher confirms, persistent messages and
+consumer restore after a reconnect without a broker (see patches.md). The
+broker crash itself is covered by `queued-broker-crash` and `broker-reconnect`.
 
 On Linux/macOS pass the output of git rev-parse HEAD as SOURCE_COMMIT.
 Use a clean reviewed checkout. Record exact commit and image identity with

@@ -165,10 +165,18 @@ class Thrower(Service):
             yield self.amqpBroker.channelReady
             self.log.info("AMQP Broker channel is ready now, let's go !")
 
+        # A new channel after a broker reconnect starts without this consumer.
+        # Registered first, so a failed first attempt is retried after reconnecting.
+        self.amqpBroker.register_setup('%s consumer' % self.consumerTag, self.consume)
+        yield self.consume()
+
+    @defer.inlineCallbacks
+    def consume(self):
         # Declare exchange, queue and start consuming to self.callback
+        # Durable exchange and queue: queued messages survive a broker restart
         yield self.amqpBroker.chan.exchange_declare(exchange=self.exchangeName,
-                                                    type='topic')
-        yield self.amqpBroker.named_queue_declare(queue=self.queueName)
+                                                    type='topic', durable=True)
+        yield self.amqpBroker.named_queue_declare(queue=self.queueName, durable=True)
         yield self.amqpBroker.chan.queue_bind(queue=self.queueName,
                                               exchange=self.exchangeName,
                                               routing_key=self.routingKey)
@@ -208,14 +216,14 @@ class Thrower(Service):
             # Remove retrial tracker
             self.delThrowingRetrials(message)
 
-        yield self.amqpBroker.chan.basic_reject(delivery_tag=message.delivery_tag, requeue=requeue)
+        yield self.amqpBroker.reject(message, requeue=requeue)
 
     @defer.inlineCallbacks
     def ackMessage(self, message):
         # Remove retrial tracker
         self.delThrowingRetrials(message)
 
-        yield self.amqpBroker.chan.basic_ack(message.delivery_tag)
+        yield self.amqpBroker.ack(message)
 
 
 class deliverSmThrower(Thrower):

@@ -82,12 +82,20 @@ class RouterPB(pb.Avatar):
             yield self.amqpBroker.channelReady
             self.log.info("AMQP Broker channel is ready now, let's go !")
 
+        # A new channel after a broker reconnect starts without these consumers.
+        # Registered first, so a failed first attempt is retried after reconnecting.
+        self.amqpBroker.register_setup('RouterPB consumers', self.consume)
+        yield self.consume()
+
+    @defer.inlineCallbacks
+    def consume(self):
+        # Durable exchanges and queues: queued messages survive a broker restart
         # Subscribe to deliver.sm.* queues
-        yield self.amqpBroker.chan.exchange_declare(exchange='messaging', type='topic')
+        yield self.amqpBroker.chan.exchange_declare(exchange='messaging', type='topic', durable=True)
         consumerTag = 'RouterPB-delivers'
         routingKey = 'deliver.sm.*'
         queueName = 'RouterPB_deliver_sm_all'  # A local queue to RouterPB
-        yield self.amqpBroker.named_queue_declare(queue=queueName)
+        yield self.amqpBroker.named_queue_declare(queue=queueName, durable=True)
         yield self.amqpBroker.chan.queue_bind(queue=queueName, exchange="messaging", routing_key=routingKey)
         yield self.amqpBroker.chan.basic_consume(queue=queueName, no_ack=False, consumer_tag=consumerTag)
         self.deliver_sm_q = yield self.amqpBroker.client.queue(consumerTag)
@@ -95,11 +103,11 @@ class RouterPB(pb.Avatar):
         self.log.info('RouterPB is consuming from routing key: %s', routingKey)
 
         # Subscribe to bill_request.submit_sm_resp.* queues
-        yield self.amqpBroker.chan.exchange_declare(exchange='billing', type='topic')
+        yield self.amqpBroker.chan.exchange_declare(exchange='billing', type='topic', durable=True)
         consumerTag = 'RouterPB-billrequests'
         routingKey = 'bill_request.submit_sm_resp.*'
         queueName = 'RouterPB_bill_request_submit_sm_resp_all'  # A local queue to RouterPB
-        yield self.amqpBroker.named_queue_declare(queue=queueName)
+        yield self.amqpBroker.named_queue_declare(queue=queueName, durable=True)
         yield self.amqpBroker.chan.queue_bind(queue=queueName, exchange="billing", routing_key=routingKey)
         yield self.amqpBroker.chan.basic_consume(queue=queueName, no_ack=False, consumer_tag=consumerTag)
         self.bill_request_submit_sm_resp_q = yield self.amqpBroker.client.queue(consumerTag)
@@ -110,11 +118,11 @@ class RouterPB(pb.Avatar):
 
     @defer.inlineCallbacks
     def rejectMessage(self, message):
-        yield self.amqpBroker.chan.basic_reject(delivery_tag=message.delivery_tag, requeue=0)
+        yield self.amqpBroker.reject(message, requeue=0)
 
     @defer.inlineCallbacks
     def ackMessage(self, message):
-        yield self.amqpBroker.chan.basic_ack(message.delivery_tag)
+        yield self.amqpBroker.ack(message)
 
     def activatePersistenceTimer(self):
         if self.persistenceTimer and self.persistenceTimer.active():

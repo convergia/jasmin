@@ -346,7 +346,8 @@ class Send(Resource):
             ########################################################
             # Send SubmitSmPDU through smpp client manager PB server
             self.log.debug("Connector '%s' is set to be a route for this SubmitSmPDU", routedConnector.cid)
-            c = self.SMPPClientManagerPB.perspective_submit_sm(
+            # Fires once the broker confirms it stored the message
+            c = yield self.SMPPClientManagerPB.perspective_submit_sm(
                 uid=user.uid,
                 cid=routedConnector.cid,
                 SubmitSmPDU=routable.pdu,
@@ -359,15 +360,15 @@ class Send(Resource):
                 dlr_connector=routedConnector.cid)
 
             # Build final response
-            if not c.result:
+            if not c:
                 self.stats.inc('server_error_count')
                 self.log.error('Failed to send SubmitSmPDU to [cid:%s]', routedConnector.cid)
                 raise ServerError('Cannot send submit_sm, check SMPPClientManagerPB log file for details')
             else:
                 self.stats.inc('success_count')
                 self.stats.set('last_success_at', datetime.now())
-                self.log.debug('SubmitSmPDU sent to [cid:%s], result = %s', routedConnector.cid, c.result)
-                response = {'return': c.result, 'status': 200}
+                self.log.debug('SubmitSmPDU sent to [cid:%s], result = %s', routedConnector.cid, c)
+                response = {'return': c, 'status': 200}
         except HttpApiError as e:
             self.log.error("Error: %s", e)
             response = {'return': e.message, 'status': e.code}

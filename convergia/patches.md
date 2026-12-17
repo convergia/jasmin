@@ -193,3 +193,32 @@ Regression: `python convergia/test_throttled_receipts.py` inside the image,
 plus the isolated suite (`throttle-receipt`).
 Retirement: drop when upstream stops publishing a receipt for a retried
 attempt and the full suite passes.
+
+## Sending continues after a multipart response timeout
+
+Base: Jasmin 0.11.1 with the JE-02 JE-DT1 patch. File:
+jasmin/protocols/smpp/protocol.py (JE-02 JE-DT2). Backport of upstream
+[jookies/jasmin db78dd64](https://github.com/jookies/jasmin/commit/db78dd64)
+(PR #1263, merged 2026-04-15, after the 0.11.0 release), unchanged except
+for a comment. A long (multipart) submit_sm runs as one long transaction
+over its parts, with its own response timer. When that timer fires, the
+long transaction now fails with SMPPRequestTimoutError. The submit_sm
+listener already handles that error: it requeues the message after the
+connector's `requeue_delay`, as for a single-part timeout. The parts' own
+timers still unbind, and the connector binds again.
+In 0.11.1 the long transaction's timer only timed out the first part's
+own transaction, so the long transaction never ended: the message was
+neither acknowledged nor requeued and, with the submit_sm consumer's
+prefetch of 1, the connector sent nothing more until the gateway
+restarted.
+At least once: if the provider stored some parts but did not answer, the
+whole message is sent again after `requeue_delay`, so those parts can be
+delivered twice. While the message waits for `requeue_delay` (default
+120 s) the connector sends nothing else, as for any requeued submit_sm.
+The lab connector uses `requeue_delay 2`, next to its 2 s response timer.
+Regression: `python convergia/test_multipart_timeout.py` inside the image
+(upstream added no test), plus the isolated suite
+(`multipart-response-timeout`, which now also requires the unanswered
+message to be sent again with every part).
+Retirement: drop when the engine moves to an upstream release containing
+db78dd64 (see JE-P1) and the full suite passes.

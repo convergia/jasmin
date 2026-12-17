@@ -5,7 +5,7 @@ import time
 import logging
 from logging.handlers import TimedRotatingFileHandler
 
-from twisted.internet import defer
+from twisted.internet import defer, reactor
 from twisted.spread import pb
 
 import jasmin
@@ -562,6 +562,62 @@ class SMPPClientManagerPB(pb.Avatar):
 
         return pickle.dumps(connector['config'], self.pickleProtocol)
 
+    def dlr_map_for(self, c, SubmitSmPDU, source_connector, connector,
+                    dlr_url, dlr_level, dlr_method, dlr_connector):
+        """Return (hashKey, hashValues, expiry) for the DLR mapping this
+        submit_sm needs, or None when no receipt was requested"""
+        hashKey = "dlr:%s" % (c.properties['message-id'])
+        if source_connector == 'httpapi' and dlr_url is not None:
+            # DLR request for a httpapi submit_sm
+            self.log.debug('Setting DLR url (%s) and level (%s) for message id:%s, expiring in %s',
+                           dlr_url, dlr_level, c.properties['message-id'], connector['config'].dlr_expiry)
+            hashValues = {'sc': 'httpapi',
+                          'url': dlr_url,
+                          'level': dlr_level,
+                          'method': dlr_method,
+                          'connector': dlr_connector,
+                          'expiry': connector['config'].dlr_expiry}
+            return hashKey, hashValues, connector['config'].dlr_expiry
+        if (isinstance(source_connector, SMPPServerProtocol) and
+                SubmitSmPDU.params['registered_delivery'].receipt != RegisteredDeliveryReceipt.NO_SMSC_DELIVERY_RECEIPT_REQUESTED):
+            # Map message-id to the source_connector so the related deliver_sm
+            # holding further receipts is sent back to the right connector
+            self.log.debug(
+                'Setting SMPPs connector (%s) mapping for msgid:%s, registered_dlr: %s, expiring in %s',
+                source_connector.system_id,
+                c.properties['message-id'],
+                SubmitSmPDU.params['registered_delivery'],
+                source_connector.factory.config.dlr_expiry)
+            hashValues = {'sc': 'smppsapi',
+                          'system_id': source_connector.system_id,
+                          'source_addr_ton': SubmitSmPDU.params['source_addr_ton'],
+                          'source_addr_npi': SubmitSmPDU.params['source_addr_npi'],
+                          'source_addr': SubmitSmPDU.params['source_addr'],
+                          'dest_addr_ton': SubmitSmPDU.params['dest_addr_ton'],
+                          'dest_addr_npi': SubmitSmPDU.params['dest_addr_npi'],
+                          'destination_addr': SubmitSmPDU.params['destination_addr'],
+                          'sub_date': datetime.datetime.now(),
+                          'rd_receipt': SubmitSmPDU.params['registered_delivery'].receipt,
+                          'expiry': source_connector.factory.config.dlr_expiry}
+            return hashKey, hashValues, source_connector.factory.config.dlr_expiry
+        return None
+
+    def save_dlr_map(self, hashKey, hashValues, expiry):
+        """Store a DLR mapping and its expiry. Fires once Redis has answered
+        both writes; fails if Redis is not connected or does not answer within
+        dlr_map_timeout seconds (the client waits for a reconnect otherwise)."""
+        if self.redisClient is None or str(self.redisClient) == '<Redis Connection: Not connected>':
+            return defer.fail(ConnectionError('Redis is not connected'))
+
+        @defer.inlineCallbacks
+        def write():
+            yield self.redisClient.hmset(hashKey, hashValues)
+            yield self.redisClient.expire(hashKey, expiry)
+
+        saved = write()
+        saved.addTimeout(self.config.dlr_map_timeout, reactor)
+        return saved
+
     @defer.inlineCallbacks
     def perspective_submit_sm(self, uid, cid, SubmitSmPDU, submit_sm_bill, priority=1, validity_period=None,
                               pickled=True, dlr_url=None, dlr_level=1, dlr_method='POST', dlr_connector=None,
@@ -609,6 +665,20 @@ class SMPPClientManagerPB(pb.Avatar):
             expiration=validity_period,
             source_connector='httpapi' if source_connector == 'httpapi' else 'smppsapi',
             destination_cid=cid)
+        # Map the message to its receipt requester before publishing it, so a
+        # receipt can never arrive for an accepted message that has no mapping.
+        # Stored means Redis answered; with appendfsync always that is on disk.
+        dlr_map = self.dlr_map_for(c, SubmitSmPDU, source_connector, connector,
+                                   dlr_url, dlr_level, dlr_method, dlr_connector)
+        if dlr_map is not None:
+            hashKey, hashValues, expiry = dlr_map
+            try:
+                yield self.save_dlr_map(hashKey, hashValues, expiry)
+            except Exception as e:
+                self.log.error('SubmitSmPDU [msgid:%s] not accepted, its DLR mapping was not stored: %r',
+                               c.properties['message-id'], e)
+                defer.returnValue(False)
+
         try:
             # The message is accepted only once the broker confirms it is stored
             yield self.amqpBroker.publish(exchange='messaging', routing_key=pubQueueName, content=c,
@@ -617,59 +687,5 @@ class SMPPClientManagerPB(pb.Avatar):
             self.log.error('SubmitSmPDU [msgid:%s] not accepted, the broker did not confirm storing it: %r',
                            c.properties['message-id'], e)
             defer.returnValue(False)
-
-        if source_connector == 'httpapi' and dlr_url is not None:
-            # Enqueue DLR request in redis 'dlr' key if it is a httpapi request
-            if self.redisClient is None or str(self.redisClient) == '<Redis Connection: Not connected>':
-                self.log.warning("DLR is not enqueued for SubmitSmPDU [msgid:%s], RC is not connected.",
-                              c.properties['message-id'])
-            else:
-                self.log.debug('Setting DLR url (%s) and level (%s) for message id:%s, expiring in %s',
-                               dlr_url,
-                               dlr_level,
-                               c.properties['message-id'],
-                               connector['config'].dlr_expiry)
-                # Set values and callback expiration setting
-                hashKey = "dlr:%s" % (c.properties['message-id'])
-                hashValues = {'sc': 'httpapi',
-                              'url': dlr_url,
-                              'level': dlr_level,
-                              'method': dlr_method,
-                              'connector': dlr_connector,
-                              'expiry': connector['config'].dlr_expiry}
-                self.redisClient.hmset(hashKey, hashValues).addCallback(
-                    lambda response: self.redisClient.expire(
-                        hashKey, connector['config'].dlr_expiry))
-        elif (isinstance(source_connector, SMPPServerProtocol) and
-              SubmitSmPDU.params['registered_delivery'].receipt != RegisteredDeliveryReceipt.NO_SMSC_DELIVERY_RECEIPT_REQUESTED):
-            # If submit_sm is successfully sent from a SMPPServerProtocol connector and DLR is
-            # requested, then map message-id to the source_connector to permit related deliver_sm
-            # messages holding further receipts to be sent back to the right connector
-            if self.redisClient is None or str(self.redisClient) == '<Redis Connection: Not connected>':
-                self.log.warning("SMPPs mapping is not done for SubmitSmPDU [msgid:%s], RC is not connected.",
-                              c.properties['message-id'])
-            else:
-                self.log.debug(
-                    'Setting SMPPs connector (%s) mapping for msgid:%s, registered_dlr: %s, expiring in %s',
-                    source_connector.system_id,
-                    c.properties['message-id'],
-                    SubmitSmPDU.params['registered_delivery'],
-                    source_connector.factory.config.dlr_expiry)
-                # Set values and callback expiration setting
-                hashKey = "dlr:%s" % (c.properties['message-id'])
-                hashValues = {'sc': 'smppsapi',
-                              'system_id': source_connector.system_id,
-                              'source_addr_ton': SubmitSmPDU.params['source_addr_ton'],
-                              'source_addr_npi': SubmitSmPDU.params['source_addr_npi'],
-                              'source_addr': SubmitSmPDU.params['source_addr'],
-                              'dest_addr_ton': SubmitSmPDU.params['dest_addr_ton'],
-                              'dest_addr_npi': SubmitSmPDU.params['dest_addr_npi'],
-                              'destination_addr': SubmitSmPDU.params['destination_addr'],
-                              'sub_date': datetime.datetime.now(),
-                              'rd_receipt': SubmitSmPDU.params['registered_delivery'].receipt,
-                              'expiry': source_connector.factory.config.dlr_expiry}
-                self.redisClient.hmset(hashKey, hashValues).addCallback(
-                    lambda response: self.redisClient.expire(
-                        hashKey, source_connector.factory.config.dlr_expiry))
 
         defer.returnValue(c.properties['message-id'])

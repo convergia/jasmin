@@ -130,3 +130,41 @@ Regression: `python convergia/test_dlr_mapping.py` inside the image, plus the
 isolated suite (`redis-dlr-crash`).
 Retirement: drop when upstream stores the mapping before publishing and
 refuses the submit when it cannot, and the full suite passes.
+
+## Inbound messages, receipts and internal hand-offs confirmed before acknowledging
+
+Base: Jasmin 0.11.1 with the JE-DT2 patch. Files: jasmin/queues/factory.py
+and configs.py, jasmin/managers/listeners.py and dlr.py,
+jasmin/routing/router.py. Recovery-point objective zero (JE-DT4):
+- From the SMSC: an inbound deliver_sm or data_sm (an MO, an MO part, a
+  delivery receipt) is answered with success only once the broker confirms
+  it stored what Jasmin publishes for it. Otherwise the SMSC gets
+  ESME_RX_T_APPN (temporary application error) and sends it again.
+  Upstream answered success even when the publish failed, and an
+  unconfirmed publish on a lost connection was silently dropped.
+- Inside Jasmin: a consumer acknowledges the message it consumed only once
+  the broker confirms the message it forwards (`publish_before_ack`). Upstream
+  acknowledged first or did not wait. This covers the router (routed MO to
+  deliver_sm_thrower), the receipt lookup (receipt to dlr_thrower, before
+  the receipt mapping is deleted) and submit_sm_resp handling (receipt
+  matching data to dlr.submit_sm_resp and the bill request, before the
+  submit_sm is acknowledged).
+- A forward the broker does not confirm is retried every
+  `[amqp-broker] publish_retry_delay` seconds (default 1) while the consumed
+  message is still held on its channel. If that channel closes, the
+  consumed message is not acknowledged and the broker delivers it again.
+- Multipart MO: when the last part's assembled message is not stored, the
+  stored parts are kept and the SMSC's resent last part assembles it again.
+  Once the assembled message is stored, the parts are deleted, so a late
+  duplicate of the last part cannot deliver it twice.
+Delivery is at least once. Where duplicates can now reach customers: a
+consumed message whose channel closes after its forward was stored but
+before the acknowledgement is processed again (a second routed MO or
+receipt; for submit_sm_resp, the submit_sm is sent to the SMSC again). The
+SMSC may also resend a PDU whose refusal raced a late confirm.
+Not changed: the optional submit.sm.resp tracking queue
+(`publish_submit_sm_resp`, off by default, no consumer in Jasmin).
+Regression: `python convergia/test_inbound_confirms.py` inside the image,
+plus the isolated suite (`broker-outage-inbound`).
+Retirement: drop when upstream confirms inbound and forwarded messages
+before acknowledging them and the full suite passes.

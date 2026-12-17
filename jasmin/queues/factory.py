@@ -4,7 +4,7 @@ import logging
 from collections import OrderedDict
 from logging.handlers import TimedRotatingFileHandler
 from twisted.internet.protocol import ClientFactory
-from twisted.internet import defer, reactor
+from twisted.internet import defer, reactor, task
 from txamqp.client import TwistedDelegate
 from jasmin.queues.protocol import AmqpProtocol
 
@@ -410,6 +410,38 @@ class AmqpFactory(ClientFactory):
             PublishNotConfirmed('publish failed: %s' % f.value)))
         confirmed.addTimeout(self.config.publish_confirm_timeout, reactor)
         return confirmed
+
+    def delivered_on_current_channel(self, message):
+        """True while the channel that delivered message is still open, so
+        the message is held and can still be acknowledged"""
+        chan = vars(message).get('amqp_channel') or self.chan
+        return self.connected and chan is self.chan
+
+    @defer.inlineCallbacks
+    def publish_before_ack(self, message, **args):
+        """Forward a consumed message: publish with a confirm, then let the
+        caller acknowledge the consumed one.
+
+        Retries every publish_retry_delay seconds while the consumed message is
+        still held on its channel. Returns True once the broker confirmed the
+        forwarded message, or False when the consumed message's channel has
+        closed: the broker then delivers that message again, so the caller
+        must not acknowledge it, and delivery is at least once."""
+        delay = getattr(self.config, 'publish_retry_delay', 1)
+        attempt = 0
+        while self.delivered_on_current_channel(message):
+            attempt += 1
+            try:
+                yield self.publish(confirm=True, **args)
+            except Exception as e:
+                self.log.error("Forward to %s not confirmed (attempt %s), retrying in %ss: %r",
+                               args.get('routing_key'), attempt, delay, e)
+                yield task.deferLater(reactor, delay, lambda: None)
+            else:
+                return True
+        self.log.warning("Not forwarding to %s: the consumed message's channel closed, "
+                         "the broker will deliver it again", args.get('routing_key'))
+        return False
 
     def ack(self, message):
         """Acknowledge a consumed message on the channel that delivered it"""

@@ -218,15 +218,17 @@ class RouterPB(pb.Avatar):
                 else:
                     self.log.debug("%s %s connectors (failover route) are set to be a route for this DeliverSmPDU",
                                    len(routedConnectors), routedConnectors[0]._type)
-                yield self.ackMessage(message)
-
                 # Enqueue DeliverSm for delivery through publishing it to deliver_sm_thrower.(type)
                 content = RoutedDeliverSmContent(routable.pdu, msgid, scid, routedConnectors, route_type)
                 self.log.debug("Publishing RoutedDeliverSmContent [msgid:%s] in deliver_sm_thrower.%s",
                                msgid, routedConnectors[0]._type)
-                yield self.amqpBroker.publish(exchange='messaging', routing_key='deliver_sm_thrower.%s' %
-                                                                                routedConnectors[0]._type,
-                                              content=content)
+                # Acknowledge the routed message only once the broker stored its
+                # forwarded copy; otherwise the broker delivers it again
+                forwarded = yield self.amqpBroker.publish_before_ack(
+                    message, exchange='messaging',
+                    routing_key='deliver_sm_thrower.%s' % routedConnectors[0]._type, content=content)
+                if forwarded:
+                    yield self.ackMessage(message)
 
     def deliver_sm_errback(self, error):
         """It appears that when closing a queue with the close() method it errbacks with

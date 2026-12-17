@@ -55,7 +55,8 @@ class Lab:
         self.jcli_password = secrets.token_hex(8)
         self.redis = redis.Redis(host='redis', socket_timeout=3)
         self.redis.flushall()
-        connection = pika.BlockingConnection(pika.ConnectionParameters('rabbitmq'))
+        # Retry: the broker healthcheck can pass before AMQP connections are accepted.
+        connection = amqp_connection()
         channel = connection.channel()
         for queue in QUEUES:
             channel.queue_delete(queue)
@@ -165,13 +166,16 @@ submit_error_retrial = {'ESME_RTHROTTLED': {'count': 3, 'delay': 1}}
         assert answer.startswith('Success'), 'HTTP gateway did not accept multipart message'
         return answer
 
-    def fault(self, service):
-        assert service in ('rabbitmq', 'redis')
-        print(json.dumps({'fault_request': service}), flush=True)
+    def fault(self, service, action='kill'):
+        assert service in ('rabbitmq', 'redis') and action in ('kill', 'stop', 'start')
+        request = {'fault_request': service}
+        if action != 'kill':
+            request['action'] = action
+        print(json.dumps(request), flush=True)
         reply = json.loads(sys.stdin.readline())
         if reply != {'fault_complete': service}:
             raise RuntimeError('Isolated fault controller failed')
-        if service == 'rabbitmq':
+        if service == 'rabbitmq' and action != 'stop':
             connection = amqp_connection()
             connection.close()
             self.evidence['broker_protocol_ready_after_restart'] = True
@@ -364,6 +368,41 @@ def scenario(lab, name):
         time.sleep(1)
         dlrs = lab.events('dlr')
         assert len(dlrs) == 1 and dlrs[0]['receipt_id'] == accepted, 'Final DLR missing/duplicate/miscorrelated'
+    elif name == 'broker-outage-inbound':
+        # An MO and a receipt arrive while the broker is down. The SMSC must be
+        # refused so it sends them again, and each reaches the customer once.
+        accepted = lab.submit(b'receipt-during-broker-outage', dlr=True)
+        wait(lambda: lab.events('mt'), 'upstream MT acknowledgement')
+        wait(lambda: lab.redis.exists('dlr:' + accepted), 'DLR correlation saved')
+        wait(lambda: lab.redis.keys('queue-msgid:*'), 'receipt matching data saved')
+        lab.fault('rabbitmq', 'stop')
+        body = b'mo-during-broker-outage'
+        mo_status = lab.rpc('inject', hex=body.hex())['status']
+        lab.rpc('receipts')
+        receipt_status = [e['status'] for e in lab.events('dlr_sent')]
+        lab.evidence.update(mo_status_while_down=mo_status, receipt_status_while_down=receipt_status)
+        assert mo_status != 0, 'MO accepted while the broker was down'
+        assert receipt_status and all(receipt_status), 'Receipt accepted while the broker was down'
+        lab.fault('rabbitmq', 'start')
+        # The SMSC sends both again until the gateway accepts them.
+        deadline = time.monotonic() + 25
+        mo_retries = 0
+        while lab.rpc('inject', hex=body.hex())['status'] != 0:
+            mo_retries += 1
+            assert time.monotonic() < deadline, 'Deadline exceeded: MO accepted after the broker returned'
+            time.sleep(1)
+        while lab.events('dlr_sent')[-1]['status'] != 0:
+            assert time.monotonic() < deadline, 'Deadline exceeded: receipt accepted after the broker returned'
+            time.sleep(1)
+            lab.rpc('receipts')
+        # MO routing outside the mo- cases is to the customer's SMPP bind.
+        wait(lambda: lab.events('mo'), 'MO delivered after the outage', 25)
+        wait(lambda: lab.events('dlr'), 'receipt delivered after the outage', 25)
+        time.sleep(1)
+        mos, dlrs = lab.events('mo'), lab.events('dlr')
+        lab.evidence.update(mo_retries_after_restart=mo_retries, mo_delivered=len(mos), dlr_delivered=len(dlrs))
+        assert len(mos) == 1 and mos[0]['hex'] == body.hex(), 'MO lost, duplicated or changed'
+        assert len(dlrs) == 1 and dlrs[0]['receipt_id'] == accepted, 'Receipt lost, duplicated or miscorrelated'
     elif name == 'upstream-disconnect':
         lab.rpc('disconnect')
         bodies = [b'reconnect-one', b'reconnect-two']

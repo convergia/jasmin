@@ -66,6 +66,15 @@ class QualificationGuards(unittest.TestCase):
         for target in ('lab', 'smpp-lab', '20.169.220.245', '--all'):
             with self.assertRaises(ValueError):
                 lab.fault(target)
+            for action in ('stop', 'start'):
+                with self.assertRaises(ValueError):
+                    lab.fault(target, action)
+
+    def test_fault_actions_are_limited(self):
+        lab = module.DockerLab()
+        for action in ('rm', 'down', '--volumes', ''):
+            with self.assertRaises(ValueError):
+                lab.fault('rabbitmq', action)
 
 
 if __name__ == '__main__':

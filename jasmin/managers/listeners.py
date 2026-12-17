@@ -25,6 +25,11 @@ from jasmin.tools import qos
 LOG_CATEGORY = "jasmin-sm-listener"
 
 
+class InboundNotStored(Exception):
+    """The broker did not confirm storing what an inbound deliver_sm or
+    data_sm produced: the SMSC must get an error so it sends it again"""
+
+
 class SMPPClientSMListener:
     """
     This is a listener object instantiated for every new SMPP connection, it is responsible of handling
@@ -116,6 +121,15 @@ class SMPPClientSMListener:
         else:
             self.log.debug("Requeuing SubmitSmPDU[%s] without delay", msgid)
             yield self.rejectMessage(message, requeue=1)
+
+    @defer.inlineCallbacks
+    def publish_inbound(self, **args):
+        """Publish what an inbound PDU produces; the SMSC is answered with
+        success only once the broker confirms it stored it"""
+        try:
+            yield self.amqpBroker.publish(confirm=True, **args)
+        except Exception as e:
+            raise InboundNotStored('%s not stored: %r' % (args.get('routing_key'), e))
 
     @defer.inlineCallbacks
     def rejectMessage(self, message, requeue=0):
@@ -375,15 +389,12 @@ class SMPPClientSMListener:
                     r.request.params['destination_addr'],
                     logged_content)
 
-            # It is a final submit_sm_resp !
-            if not will_be_retried:
-                # Cancel any mapped rejectTimer to this message
-                # (in case this message was rejected in the past)
-                self.clearRejectTimer(msgid)
-                self.log.debug("ACKing amqpMessage [%s] having routing_key [%s]",
-                               msgid, amqpMessage.routing_key)
-                # ACK the message in queue, this will remove it from the queue
-                yield self.ackMessage(amqpMessage)
+            # A final submit_sm_resp hands its receipt matching data (and any
+            # bill) to the broker, confirmed, before the submit_sm is
+            # acknowledged. If the submit_sm's channel closes first, it is not
+            # acknowledged and the broker delivers it again: at least once, so
+            # the SMSC may get it twice, but the receipt mapping is never lost.
+            forwarded = True
 
             # Send DLR to DLRLookup
             if r.response.status == CommandStatus.ESME_ROK:
@@ -391,19 +402,35 @@ class SMPPClientSMListener:
                           smpp_msgid=r.response.params['message_id'])
             else:
                 dlr = DLR(pdu_type=r.response.id, msgid=msgid, status=r.response.status)
-            yield self.amqpBroker.publish(exchange='messaging', routing_key='dlr.submit_sm_resp', content=dlr)
+            if will_be_retried:
+                yield self.amqpBroker.publish(exchange='messaging', routing_key='dlr.submit_sm_resp', content=dlr)
+            else:
+                forwarded = yield self.amqpBroker.publish_before_ack(
+                    amqpMessage, exchange='messaging', routing_key='dlr.submit_sm_resp', content=dlr)
 
             # Bill will be charged by bill_request.submit_sm_resp.UID queue consumer
-            if total_bill_amount > 0:
+            if forwarded and total_bill_amount > 0:
                 pubQueueName = 'bill_request.submit_sm_resp.%s' % submit_sm_resp_bill.user.uid
                 content = SubmitSmRespBillContent(submit_sm_resp_bill.bid,
                                                   submit_sm_resp_bill.user.uid, total_bill_amount)
                 self.log.debug(
                     "Requesting a SubmitSmRespBillContent from a bill [bid:%s] with routing_key[%s]: %s",
                     submit_sm_resp_bill.bid, pubQueueName, total_bill_amount)
-                yield self.amqpBroker.publish(exchange='billing',
-                                              routing_key=pubQueueName,
-                                              content=content)
+                if will_be_retried:
+                    yield self.amqpBroker.publish(exchange='billing', routing_key=pubQueueName, content=content)
+                else:
+                    forwarded = yield self.amqpBroker.publish_before_ack(
+                        amqpMessage, exchange='billing', routing_key=pubQueueName, content=content)
+
+            # It is a final submit_sm_resp !
+            if not will_be_retried and forwarded:
+                # Cancel any mapped rejectTimer to this message
+                # (in case this message was rejected in the past)
+                self.clearRejectTimer(msgid)
+                self.log.debug("ACKing amqpMessage [%s] having routing_key [%s]",
+                               msgid, amqpMessage.routing_key)
+                # ACK the message in queue, this will remove it from the queue
+                yield self.ackMessage(amqpMessage)
 
             if self.config.publish_submit_sm_resp:
                 # Send back submit_sm_resp to submit.sm.resp.CID queue
@@ -441,7 +468,10 @@ class SMPPClientSMListener:
     def concatDeliverSMs(self, HSetReturn, hashKey, splitMethod, total_segments, msg_ref_num, segment_seqnum):
         if HSetReturn == 0:
             self.log.warning('This hashKey %s already exists, will not reset it !', hashKey)
-            return
+            if segment_seqnum != total_segments:
+                return
+            # The last part sent again: the SMSC retries it when assembling
+            # failed before, so assemble again from the stored parts
 
         # @TODO: longDeliverSm part expiry must be configurable
         yield self.redisClient.expire(hashKey, 300)
@@ -492,7 +522,14 @@ class SMPPClientSMListener:
             pdu.params[msg_content_key] = concat_message_content
 
             routable = RoutableDeliverSm(pdu, Connector(self.SMPPClientFactory.config.id))
-            yield self.deliver_sm_event_post_interception(routable=routable, smpp=None, concatenated=True)
+            response = yield self.deliver_sm_event_post_interception(routable=routable, smpp=None,
+                                                                     concatenated=True)
+            if isinstance(response, DataHandlerResponse) and response.status != CommandStatus.ESME_ROK:
+                # Keep the parts: the SMSC gets an error and sends the last part again
+                raise InboundNotStored('assembled message (msg_ref_num:%s) not stored, status %s' % (
+                    msg_ref_num, response.status))
+            # Stored: drop the parts so a late duplicate cannot assemble it twice
+            yield self.redisClient.delete(hashKey)
 
     def code_dlr_msgid(self, pdu):
         """Code the dlr msg id accordingly to SMPPc's dlr_msg_id_bases value"""
@@ -670,8 +707,8 @@ class SMPPClientSMListener:
                     routing_key = 'deliver.sm.%s' % self.SMPPClientFactory.config.id
                     self.log.debug("Publishing DeliverSmContent[%s] with routing_key[%s]",
                                    msgid, routing_key)
-                    yield self.amqpBroker.publish(exchange='messaging',
-                                                  routing_key=routing_key, content=content)
+                    yield self.publish_inbound(exchange='messaging',
+                                               routing_key=routing_key, content=content)
 
                     # Get values from data_sm or deliver_sm
                     priority_flag = None
@@ -733,18 +770,18 @@ class SMPPClientSMListener:
                         self.log.debug("Publishing DeliverSmContent[%s](flagged:wbc) with routing_key[%s]",
                                        msgid, routing_key)
                         content.properties['headers']['will_be_concatenated'] = True
-                        yield self.amqpBroker.publish(exchange='messaging',
-                                                      routing_key=routing_key, content=content)
+                        yield self.publish_inbound(exchange='messaging',
+                                                   routing_key=routing_key, content=content)
             else:
                 # This is a DLR !
                 # Send DLR to DLRLookup
-                yield self.amqpBroker.publish(exchange='messaging',
-                                              routing_key='dlr.deliver_sm',
-                                              content=DLR(pdu_type=routable.pdu.id,
-                                                          msgid=self.code_dlr_msgid(routable.pdu),
-                                                          status=routable.pdu.dlr['stat'],
-                                                          cid=self.SMPPClientFactory.config.id,
-                                                          dlr_details=routable.pdu.dlr))
+                yield self.publish_inbound(exchange='messaging',
+                                           routing_key='dlr.deliver_sm',
+                                           content=DLR(pdu_type=routable.pdu.id,
+                                                       msgid=self.code_dlr_msgid(routable.pdu),
+                                                       status=routable.pdu.dlr['stat'],
+                                                       cid=self.SMPPClientFactory.config.id,
+                                                       dlr_details=routable.pdu.dlr))
         except (InterceptorRunError, DeliverSmInterceptionError) as e:
             # Do not log text for privacy reasons
             # Added in #691
@@ -762,6 +799,10 @@ class SMPPClientSMListener:
 
             # Known exception handling
             defer.returnValue(DataHandlerResponse(status=e.status))
+        except InboundNotStored as e:
+            # Temporary error: the SMSC keeps the PDU and sends it again
+            self.log.error('Inbound PDU refused, the SMSC will retry: %s', e)
+            defer.returnValue(DataHandlerResponse(status=CommandStatus.ESME_RX_T_APPN))
         except Exception as e:
             # Unknown exception handling
             self.log.critical('Got an unknown exception (%s): %s', type(e), e)

@@ -79,6 +79,9 @@ class AmqpConfig(ConfigFile):
         self.heartbeat = self._getint('amqp-broker', 'heartbeat', 0)
         # Seconds to wait for the broker to confirm it stored an accepted message
         self.publish_confirm_timeout = self._getint('amqp-broker', 'publish_confirm_timeout', 10)
+        # Seconds between attempts to forward a consumed message the broker
+        # did not confirm, while the message is still held on its channel
+        self.publish_retry_delay = self._getint('amqp-broker', 'publish_retry_delay', 1)
 
         # Logging
         self.log_level = logging.getLevelName(self._get('amqp-broker', 'log_level', 'INFO'))

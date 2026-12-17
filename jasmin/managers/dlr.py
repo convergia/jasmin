@@ -28,6 +28,11 @@ class DLRMapNotFound(Exception):
     """Raised if no dlr is found in Redis db"""
 
 
+class RequeuedByBroker(Exception):
+    """The consumed message's channel closed before its forwarded copy was
+    confirmed; the broker delivers the consumed message again"""
+
+
 class DLRLookup:
     """
     Will consume dlr pdus (submit_sm, deliver_sm or data_sm), lookup for matching dlr maps in redis db
@@ -143,6 +148,14 @@ class DLRLookup:
         yield self.amqpBroker.reject(message, requeue=requeue)
 
     @defer.inlineCallbacks
+    def forward(self, message, **args):
+        """Publish what a consumed message produces, confirmed by the broker,
+        before the consumed message is acknowledged or its mapping deleted"""
+        forwarded = yield self.amqpBroker.publish_before_ack(message, **args)
+        if not forwarded:
+            raise RequeuedByBroker('channel closed before %s was confirmed' % args.get('routing_key'))
+
+    @defer.inlineCallbacks
     def ackMessage(self, message):
         # Remove retrial tracker
         if message.content.properties['message-id'] in self.lookup_retrials:
@@ -235,13 +248,13 @@ class DLRLookup:
                     # one (maybe 1 or 3)
                     self.log.debug("Publishing DLRContentForHttpapi[%s] with routing_key[%s]",
                                    msgid, 'dlr_thrower.http')
-                    yield self.amqpBroker.publish(exchange='messaging',
-                                                  routing_key='dlr_thrower.http',
-                                                  content=DLRContentForHttpapi(dlr_status,
-                                                                               msgid, dlr_url,
-                                                                               dlr_level=1,
-                                                                               dlr_connector=dlr_connector,
-                                                                               method=dlr_method))
+                    yield self.forward(message, exchange='messaging',
+                                       routing_key='dlr_thrower.http',
+                                       content=DLRContentForHttpapi(dlr_status,
+                                                                    msgid, dlr_url,
+                                                                    dlr_level=1,
+                                                                    dlr_connector=dlr_connector,
+                                                                    method=dlr_method))
 
                     # DLR request is removed if:
                     # - If level 1 is requested (SMSC level only)
@@ -297,15 +310,15 @@ class DLRLookup:
                         # Send back a receipt (by throwing deliver_sm or data_sm)
                         self.log.debug("Publishing DLRContentForSmpps[%s] with routing_key[%s]",
                                        msgid, 'dlr_thrower.smpps')
-                        yield self.amqpBroker.publish(exchange='messaging',
-                                                      routing_key='dlr_thrower.smpps',
-                                                      content=DLRContentForSmpps(dlr_status, msgid, system_id,
-                                                                                 source_addr,
-                                                                                 destination_addr, sub_date,
-                                                                                 source_addr_ton,
-                                                                                 source_addr_npi,
-                                                                                 dest_addr_ton,
-                                                                                 dest_addr_npi))
+                        yield self.forward(message, exchange='messaging',
+                                           routing_key='dlr_thrower.smpps',
+                                           content=DLRContentForSmpps(dlr_status, msgid, system_id,
+                                                                      source_addr,
+                                                                      destination_addr, sub_date,
+                                                                      source_addr_ton,
+                                                                      source_addr_npi,
+                                                                      dest_addr_ton,
+                                                                      dest_addr_npi))
 
                     if dlr_status == 'ESME_ROK':
                         smpp_msgid = message.content.properties['headers']['smpp_msgid']
@@ -316,6 +329,9 @@ class DLRLookup:
                         hashValues = {'msgid': msgid, 'connector_type': 'smppsapi'}
                         yield self.redisClient.hmset(hashKey, hashValues)
                         yield self.redisClient.expire(hashKey, smpps_map_expiry)
+        except RequeuedByBroker as e:
+            # Not acknowledged and the mapping kept: the broker delivers it again
+            self.log.warning('[msgid:%s] %s', msgid, e)
         except DLRMapError as e:
             self.log.error('[msgid:%s] DLR Content: %s', msgid, e)
             yield self.rejectMessage(message)
@@ -387,20 +403,20 @@ class DLRLookup:
                     # requested one (maybe 2 or 3)
                     self.log.debug("Publishing DLRContentForHttpapi[%s] with routing_key[%s]",
                                    submit_sm_queue_id, 'dlr_thrower.http')
-                    yield self.amqpBroker.publish(exchange='messaging',
-                                                  routing_key='dlr_thrower.http',
-                                                  content=DLRContentForHttpapi(pdu_dlr_status,
-                                                                               submit_sm_queue_id,
-                                                                               dlr_url, dlr_level=2,
-                                                                               dlr_connector=pdu_dlr_id,
-                                                                               id_smsc=msgid,
-                                                                               sub=pdu_dlr_sub,
-                                                                               dlvrd=pdu_dlr_dlvrd,
-                                                                               subdate=pdu_dlr_sdate,
-                                                                               donedate=pdu_dlr_ddate,
-                                                                               err=pdu_dlr_err,
-                                                                               text=pdu_dlr_text,
-                                                                               method=dlr_method))
+                    yield self.forward(message, exchange='messaging',
+                                       routing_key='dlr_thrower.http',
+                                       content=DLRContentForHttpapi(pdu_dlr_status,
+                                                                    submit_sm_queue_id,
+                                                                    dlr_url, dlr_level=2,
+                                                                    dlr_connector=pdu_dlr_id,
+                                                                    id_smsc=msgid,
+                                                                    sub=pdu_dlr_sub,
+                                                                    dlvrd=pdu_dlr_dlvrd,
+                                                                    subdate=pdu_dlr_sdate,
+                                                                    donedate=pdu_dlr_ddate,
+                                                                    err=pdu_dlr_err,
+                                                                    text=pdu_dlr_text,
+                                                                    method=dlr_method))
 
                     if pdu_dlr_status in final_states:
                         self.log.debug('Removing HTTP dlr map for msgid[%s]', submit_sm_queue_id)
@@ -435,18 +451,21 @@ class DLRLookup:
 
                     self.log.debug("Publishing DLRContentForSmpps[%s] with routing_key[%s]",
                                    submit_sm_queue_id, 'dlr_thrower.smpps')
-                    yield self.amqpBroker.publish(exchange='messaging',
-                                                  routing_key='dlr_thrower.smpps',
-                                                  content=DLRContentForSmpps(pdu_dlr_status,
-                                                                             submit_sm_queue_id, system_id,
-                                                                             source_addr, destination_addr, sub_date,
-                                                                             source_addr_ton, source_addr_npi,
-                                                                             dest_addr_ton, dest_addr_npi,
-                                                                             err=pdu_dlr_err))
+                    yield self.forward(message, exchange='messaging',
+                                       routing_key='dlr_thrower.smpps',
+                                       content=DLRContentForSmpps(pdu_dlr_status,
+                                                                  submit_sm_queue_id, system_id,
+                                                                  source_addr, destination_addr, sub_date,
+                                                                  source_addr_ton, source_addr_npi,
+                                                                  dest_addr_ton, dest_addr_npi,
+                                                                  err=pdu_dlr_err))
 
                     if pdu_dlr_status in final_states:
                         self.log.debug('Removing SMPPs dlr map for msgid[%s]', submit_sm_queue_id)
                         yield self.redisClient.delete('dlr:%s' % submit_sm_queue_id)
+        except RequeuedByBroker as e:
+            # Not acknowledged and the mapping kept: the broker delivers it again
+            self.log.warning('[msgid:%s] %s', msgid, e)
         except DLRMapError as e:
             self.log.error('[msgid:%s] DLRMapError: %s', msgid, e)
             yield self.rejectMessage(message)

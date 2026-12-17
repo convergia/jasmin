@@ -33,6 +33,7 @@ python convergia/test_relax_twisted_pin.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_content_entry_points.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_broker_recovery.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_dlr_mapping.py
+docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_inbound_confirms.py
 python convergia/qualification/scripts/test-gateway-qualification.py
 python convergia/qualification/scripts/qualify-gateway.py
 python convergia/qualification/scripts/api-smoke.py
@@ -51,6 +52,12 @@ broker crash itself is covered by `queued-broker-crash` and `broker-reconnect`.
 test_dlr_mapping.py checks that a submit_sm requesting a receipt stores its
 receipt mapping before it is published, and is refused when Redis cannot
 store it. The Redis crash itself is covered by `redis-dlr-crash`.
+
+test_inbound_confirms.py checks that inbound MO, MO parts and receipts are
+answered with success only once the broker stored them, and that the
+router, the receipt lookup and submit_sm_resp handling acknowledge only
+once their forward is confirmed. The outage itself is covered by
+`broker-outage-inbound`.
 
 On Linux/macOS pass the output of git rev-parse HEAD as SOURCE_COMMIT.
 Use a clean reviewed checkout. Record exact commit and image identity with

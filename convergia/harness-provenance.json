@@ -16,6 +16,10 @@
     "Compose lab image name changed to avoid replacing the local baseline image.",
     "Fork-only additions, not in the snapshot: tools/gateway-qualification/api_smoke.py and scripts/api-smoke.py (HTTP API smoke in the same private lab).",
     "JE-DT3: Redis in tools/gateway-qualification/compose.yaml runs with appendonly yes and appendfsync always, the persistence the gateway needs for the receipt mapping fix. Sync to Convergia_SMPP with its JSM-DT4 Redis change.",
-    "JE-DT3: RabbitMQ in tools/gateway-qualification/compose.yaml runs as user rabbitmq. As root, the healthcheck could create a root-only .erlang.cookie before the server did, and the server then exited with eacces (the BLOCKED starts). Lab-only fix; sync to Convergia_SMPP."
+    "JE-DT3: RabbitMQ in tools/gateway-qualification/compose.yaml runs as user rabbitmq. As root, the healthcheck could create a root-only .erlang.cookie before the server did, and the server then exited with eacces (the BLOCKED starts). Lab-only fix; sync to Convergia_SMPP.",
+    "JE-DT4: new scenario broker-outage-inbound (case.py, qualify-gateway.py SCENARIOS): an MO and a receipt sent while the broker is down must be refused, and after the restart and the SMSC's resend each must reach the customer once.",
+    "JE-DT4: fault requests take an optional action, kill (default, unchanged), stop (SIGKILL left down) or start; the controller accepts only those three, for rabbitmq or redis only. test-gateway-qualification.py checks it.",
+    "JE-DT4: the fixture SMSC (peer.js) keeps a refused receipt and sends it again on the next receipts call, as an SMSC does.",
+    "JE-DT4: Lab setup opens its first AMQP connection with the retrying amqp_connection() helper; the broker healthcheck can pass before AMQP connections are accepted (the setup then ended BLOCKED). Lab-only fix."
   ]
 }

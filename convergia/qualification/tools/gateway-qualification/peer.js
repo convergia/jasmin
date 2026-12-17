@@ -113,6 +113,8 @@ async function rpc(input) {
           receipted_message_id: receipt.id, message_state: 2,
           short_message: 'id:' + receipt.id + ' sub:001 dlvrd:001 submit date:2610091200 done date:2610091201 stat:DELIVRD err:000 text:'});
         record({type: 'dlr_sent', id: receipt.id, status: result.command_status});
+        // Like an SMSC, keep a refused receipt and send it again later.
+        if (result.command_status) pending.push(receipt);
       }
       return {sent: true};
     case 'mode': mode = input.mode; rejectLeft = input.reject || 0; return {mode};

@@ -26,6 +26,7 @@ SCENARIOS = (
     'mo-udh-duplicate-0', 'mo-udh-missing-0',
     'queued-gateway-crash', 'queued-broker-crash', 'redis-dlr-crash',
     'upstream-disconnect', 'broker-reconnect', 'upstream-throttle', 'multipart-response-timeout', 'bounded-burst',
+    'broker-outage-inbound',
 )
 
 
@@ -72,12 +73,17 @@ class DockerLab:
             text=True, stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None, timeout=timeout, check=True)
 
-    def fault(self, service):
+    def fault(self, service, action='kill'):
         if service not in ('rabbitmq', 'redis'):
             raise ValueError('Only private broker/cache faults are supported')
+        if action not in ('kill', 'stop', 'start'):
+            raise ValueError('Fault action must be kill, stop or start')
         # SIGKILL retains the container data volume, unlike a fresh empty deployment.
-        self.run('kill', '--signal', 'SIGKILL', service)
-        self.run('up', '-d', '--wait', '--wait-timeout', '90', service)
+        # stop is the same crash left down until start.
+        if action in ('kill', 'stop'):
+            self.run('kill', '--signal', 'SIGKILL', service)
+        if action in ('kill', 'start'):
+            self.run('up', '-d', '--wait', '--wait-timeout', '90', service)
 
     def preflight(self):
         inspected = subprocess.run(['docker', 'context', 'inspect'], env=self.env,
@@ -113,8 +119,9 @@ class DockerLab:
                 message = json.loads(line)
                 if 'fault_request' in message:
                     service = message['fault_request']
-                    self.fault(service)
-                    faults.append(service)
+                    action = message.get('action', 'kill')
+                    self.fault(service, action)
+                    faults.append(service if action == 'kill' else '%s:%s' % (service, action))
                     proc.stdin.write(json.dumps({'fault_complete': service}) + '\n')
                     proc.stdin.flush()
                 elif 'result' in message:

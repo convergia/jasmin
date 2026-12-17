@@ -66,11 +66,20 @@ class DLRLookup:
         consumerTag = 'DLRLookup-%s' % self.pid
         queueName = 'DLRLookup-%s' % self.pid  # A local queue to this object
         routing_key = 'dlr.*'
-        yield self.amqpBroker.chan.exchange_declare(exchange='messaging', type='topic')
-        yield self.amqpBroker.named_queue_declare(queue=queueName)
-        yield self.amqpBroker.chan.queue_bind(queue=queueName, exchange="messaging", routing_key=routing_key)
-        yield self.amqpBroker.chan.basic_consume(queue=queueName, no_ack=False, consumer_tag=consumerTag)
-        self.amqpBroker.client.queue(consumerTag).addCallback(self.setup_callbacks)
+
+        @defer.inlineCallbacks
+        def consume():
+            # Durable exchange and queue: queued messages survive a broker restart
+            yield self.amqpBroker.chan.exchange_declare(exchange='messaging', type='topic', durable=True)
+            yield self.amqpBroker.named_queue_declare(queue=queueName, durable=True)
+            yield self.amqpBroker.chan.queue_bind(queue=queueName, exchange="messaging", routing_key=routing_key)
+            yield self.amqpBroker.chan.basic_consume(queue=queueName, no_ack=False, consumer_tag=consumerTag)
+            self.amqpBroker.client.queue(consumerTag).addCallback(self.setup_callbacks)
+
+        # A new channel after a broker reconnect starts without this consumer.
+        # Registered first, so a failed first attempt is retried after reconnecting.
+        self.amqpBroker.register_setup('DLR lookup %s consumer' % self.pid, consume)
+        yield consume()
 
     def clearRequeueTimer(self, msgid):
         if msgid in self.requeue_timers:
@@ -131,7 +140,7 @@ class DLRLookup:
             self.log.error("Cannot reject message, AMQP Broker is not connected !")
             defer.returnValue(False)
 
-        yield self.amqpBroker.chan.basic_reject(delivery_tag=message.delivery_tag, requeue=requeue)
+        yield self.amqpBroker.reject(message, requeue=requeue)
 
     @defer.inlineCallbacks
     def ackMessage(self, message):
@@ -145,10 +154,11 @@ class DLRLookup:
             self.log.error("Cannot ack message, AMQP Broker is not connected !")
             defer.returnValue(False)
 
-        yield self.amqpBroker.chan.basic_ack(message.delivery_tag)
+        yield self.amqpBroker.ack(message)
 
     def setup_callbacks(self, q):
-        if self.q is None:
+        if self.q is not q:
+            # First consumer, or the new one after a broker reconnect
             self.q = q
             self.log.info('DLRLookup (%s) is ready.', self.pid)
 

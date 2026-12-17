@@ -56,3 +56,43 @@ backported). Behavior is unchanged: the first registered `jasmin.content`
 Regression: `python convergia/test_content_entry_points.py` inside the image,
 plus the isolated suite.
 Retirement: drop when equivalent upstream source is adopted.
+
+## Accepted messages survive a broker crash or restart
+
+Base: Jasmin 0.11.1 with txAMQP3 0.9.4. Files: jasmin/queues/factory.py and
+configs.py, jasmin/managers/clients.py, dlr.py and listeners.py,
+jasmin/routing/router.py and throwers.py, and the submit paths in
+jasmin/protocols/http/endpoints/send.py and jasmin/protocols/smpp/factory.py.
+Recovery-point objective zero (JE-DT2):
+- Exchanges and queues are declared durable and every message is published
+  persistent (delivery-mode 2), so queued messages survive a broker restart.
+- The channel runs in publisher-confirm mode. A submit_sm counts as accepted,
+  and the HTTP or SMPP client gets its message ID, only once the broker
+  confirms it stored the message. A refusal, an unroutable message (published
+  mandatory), a lost connection or no confirm within
+  `[amqp-broker] publish_confirm_timeout` seconds (default 10) gives the client
+  an error instead. The confirm class and basic.nack are RabbitMQ extensions
+  missing from resource/amqp0-9-1.xml; configs.py adds them when the spec is
+  loaded, so the file on disk is unchanged.
+- After a reconnect, every queue declaration and consumer is restored on the
+  new channel, and channelReady is renewed. Upstream issue 1162 (the
+  AlreadyCalledError that left Jasmin publishing without consuming) is fixed.
+  A channel the broker closes now triggers a reconnect.
+- Acks and rejects for messages delivered on a channel that has since closed
+  are not sent: the broker already returned those messages to their queue, and
+  the stale delivery tag would close the new channel. Such a message is sent
+  again, so delivery is at least once.
+Upstream PR https://github.com/jookies/jasmin/pull/1259 was evaluated: it
+makes queues durable and restores consumers, but registers a new consumer
+setup on every connector start (duplicate consumer tags after a reconnect),
+replaces channelReady while startup still waits on it, leaves DLR lookup on
+its old queue and does not use persistent messages or confirms. This patch
+takes its approach and fixes those points.
+Deployment: brokers that already hold the non-durable exchanges and queues
+refuse the durable declarations (PRECONDITION_FAILED). Drain and remove them,
+or restart the broker after draining, before the first start of this build.
+The broker data directory must survive a container re-create.
+Regression: `python convergia/test_broker_recovery.py` inside the image, plus
+the isolated suite (`queued-broker-crash` and `broker-reconnect`).
+Retirement: drop when upstream releases equivalent durability, confirms and
+reconnect handling and the full suite passes.

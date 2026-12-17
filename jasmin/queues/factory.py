@@ -1,6 +1,7 @@
 # pylint: disable=E0203
 import sys
 import logging
+from collections import OrderedDict
 from logging.handlers import TimedRotatingFileHandler
 from twisted.internet.protocol import ClientFactory
 from twisted.internet import defer, reactor
@@ -8,6 +9,99 @@ from txamqp.client import TwistedDelegate
 from jasmin.queues.protocol import AmqpProtocol
 
 LOG_CATEGORY = "jasmin-amqp-factory"
+PERSISTENT = 2  # AMQP delivery-mode: the broker writes the message to disk
+
+
+class PublishNotConfirmed(Exception):
+    """The broker did not confirm that it stored a published message."""
+
+
+class PublishConfirms:
+    """Publisher confirms for one channel in confirm mode (RabbitMQ extension).
+
+    The broker numbers the publishes on a channel from 1 and answers each with
+    basic.ack once the message is stored, or basic.nack, possibly covering
+    several publishes at once. A mandatory message the broker cannot route to
+    any queue is returned with basic.return before its basic.ack.
+    """
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.next_tag = 1
+        self.pending = OrderedDict()
+        self.tag_by_msgid = {}
+        self.returned = set()
+
+    def expect(self, msgid=None):
+        """Register the next publish; the Deferred fires when the broker settles it"""
+        tag = self.next_tag
+        self.next_tag += 1
+        confirmed = defer.Deferred()
+        self.pending[tag] = (confirmed, msgid)
+        if msgid is not None:
+            self.tag_by_msgid[msgid] = tag
+        return tag, confirmed
+
+    def mark_returned(self, msgid):
+        tag = self.tag_by_msgid.get(msgid)
+        if tag is not None:
+            self.returned.add(tag)
+
+    def settle(self, tag, multiple, stored):
+        if multiple:
+            tags = [t for t in self.pending if t <= tag]
+        else:
+            tags = [tag] if tag in self.pending else []
+        for t in tags:
+            confirmed, msgid = self.pending.pop(t)
+            self.tag_by_msgid.pop(msgid, None)
+            if t in self.returned:
+                self.returned.discard(t)
+                failure = 'no queue is bound for it'
+            elif not stored:
+                failure = 'the broker refused it (basic.nack)'
+            else:
+                failure = None
+            if confirmed.called:
+                continue
+            if failure is None:
+                confirmed.callback(t)
+            else:
+                confirmed.errback(PublishNotConfirmed(failure))
+
+    def fail_all(self, reason):
+        pending, self.pending = self.pending, OrderedDict()
+        self.tag_by_msgid.clear()
+        self.returned.clear()
+        for confirmed, _ in pending.values():
+            if not confirmed.called:
+                confirmed.errback(PublishNotConfirmed(reason))
+
+
+class JasminDelegate(TwistedDelegate):
+    """Adds publisher confirms, returned messages and channel loss handling"""
+
+    def __init__(self, factory):
+        TwistedDelegate.__init__(self)
+        self.factory = factory
+
+    def basic_deliver(self, ch, msg):
+        # Remember the channel: its delivery tags mean nothing on a later channel
+        msg.__dict__['amqp_channel'] = ch
+        return TwistedDelegate.basic_deliver(self, ch, msg)
+
+    def basic_ack(self, ch, msg):
+        self.factory.publish_settled(ch, msg.delivery_tag, msg.multiple, True)
+
+    def basic_nack(self, ch, msg):
+        self.factory.publish_settled(ch, msg.delivery_tag, msg.multiple, False)
+
+    def basic_return_(self, ch, msg):
+        self.factory.publish_returned(ch, msg)
+
+    def channel_close(self, ch, msg):
+        TwistedDelegate.channel_close(self, ch, msg)
+        self.factory.channel_closed_by_broker(ch, msg)
 
 
 class AmqpFactory(ClientFactory):
@@ -19,8 +113,12 @@ class AmqpFactory(ClientFactory):
         self.connected = False
         self.config = config
         self.channelReady = None
+        self.chan = None
+        self.confirms = None
+        # Queue declarations and consumers to restore on every new channel
+        self.setups = OrderedDict()
 
-        self.delegate = TwistedDelegate()
+        self.delegate = JasminDelegate(self)
 
         self.amqp = None  # The protocol instance.
         self.client = None  # Alias for protocol instance
@@ -50,7 +148,9 @@ class AmqpFactory(ClientFactory):
         self.connectionRetry = True
 
         self.exitDeferred = defer.Deferred()
-        if self.channelReady is None:
+        # A fired channelReady cannot fire again for the next channel (upstream
+        # issue 1162). One that has not fired yet still has waiters: keep it.
+        if not self.channelReady or self.channelReady.called:
             self.channelReady = defer.Deferred()
 
         try:
@@ -105,6 +205,7 @@ class AmqpFactory(ClientFactory):
         else:
             self.log.info("Connection lost. Reason: %s", str(reason))
         self.connected = False
+        self.fail_pending_confirms('the broker connection was lost')
 
         self.client = None
 
@@ -172,13 +273,69 @@ class AmqpFactory(ClientFactory):
         d.addCallback(self._channel_open)
         d.addErrback(self._channel_open_failed)
 
+    @defer.inlineCallbacks
     def _channel_open(self, arg):
         """Called when the channel is open."""
         self.log.info("The channel is open")
+        chan = self.chan
+
+        try:
+            # A message counts as accepted only once the broker confirms it is stored
+            yield chan.confirm_select()
+        except Exception as e:
+            self.log.error("Cannot enable publisher confirms, reconnecting: %s", e)
+            if self.client is not None:
+                self.client.transport.loseConnection()
+            return
+        self.confirms = PublishConfirms(chan)
 
         # Flag that the connection is open.
         self.connected = True
-        self.channelReady.callback(self)
+
+        # After a reconnect the new channel has no consumers: restore them
+        for key, setup in list(self.setups.items()):
+            try:
+                yield setup()
+                self.log.info("Restored %s on the new channel", key)
+            except Exception as e:
+                self.log.error("Cannot restore %s on the new channel: %s", key, e)
+
+        if not self.channelReady.called:
+            self.channelReady.callback(self)
+
+    def register_setup(self, key, setup):
+        """Run setup again on every new channel after a reconnect, in
+        registration order. The caller has already run it on the current one."""
+        self.setups[key] = setup
+
+    def unregister_setup(self, key):
+        self.setups.pop(key, None)
+
+    def fail_pending_confirms(self, reason):
+        if self.confirms is not None:
+            self.confirms.fail_all(reason)
+            self.confirms = None
+
+    def publish_settled(self, chan, tag, multiple, stored):
+        if self.confirms is not None and chan is self.confirms.channel:
+            self.confirms.settle(tag, multiple, stored)
+
+    def publish_returned(self, chan, msg):
+        msgid = msg.content.properties.get('message-id') if msg.content is not None else None
+        self.log.error("Broker returned unroutable message [msgid:%s] [routing_key:%s]: %s",
+                       msgid, msg.routing_key, msg.reply_text)
+        if self.confirms is not None and chan is self.confirms.channel:
+            self.confirms.mark_returned(msgid)
+
+    def channel_closed_by_broker(self, chan, msg):
+        if chan is not self.chan:
+            return
+        self.log.error("Broker closed the channel (%s %s), reconnecting", msg.reply_code, msg.reply_text)
+        self.connected = False
+        self.fail_pending_confirms('the broker closed the channel')
+        # Without a working channel nothing is consumed: start over on a new connection
+        if self.client is not None and self.client.transport is not None:
+            self.client.transport.loseConnection()
 
     def _channel_open_failed(self, error):
         self.log.error("Channel open failed: %s", error)
@@ -218,16 +375,60 @@ class AmqpFactory(ClientFactory):
         self.log.info("A new queue has been successfully declared [%s]", queue.queue)
         self.queues.append(queue.queue)
 
-    def publish(self, **args):
+    def publish(self, confirm=False, **args):
         """This is a wrapper to channel's publish method
         it is intended for connection checking before publishing
+
+        Messages are always persistent. With confirm=True, the returned Deferred
+        fires once the broker has stored the message in a queue, and fails with
+        PublishNotConfirmed or TimeoutError otherwise.
         """
 
-        if not self.connected:
+        if not self.connected or self.confirms is None:
             self.log.error("AMQP Client is not connected, cannot publish: %s", args)
+            if confirm:
+                return defer.fail(PublishNotConfirmed('the broker is not connected'))
             return None
 
-        return self.chan.basic_publish(**args)
+        content = args.get('content')
+        msgid = None
+        if content is not None:
+            content.properties['delivery-mode'] = PERSISTENT
+            msgid = content.properties.get('message-id')
+        if confirm:
+            # Unroutable messages come back instead of being dropped
+            args['mandatory'] = True
+
+        _, confirmed = self.confirms.expect(msgid if confirm else None)
+        published = self.chan.basic_publish(**args)
+        if not confirm:
+            confirmed.addErrback(lambda f: self.log.error(
+                "Broker did not confirm message [msgid:%s]: %s", msgid, f.value))
+            return published
+
+        published.addErrback(lambda f: confirmed.called or confirmed.errback(
+            PublishNotConfirmed('publish failed: %s' % f.value)))
+        confirmed.addTimeout(self.config.publish_confirm_timeout, reactor)
+        return confirmed
+
+    def ack(self, message):
+        """Acknowledge a consumed message on the channel that delivered it"""
+        return self._settle_delivery(message, 'basic_ack', delivery_tag=message.delivery_tag)
+
+    def reject(self, message, requeue=0):
+        """Reject a consumed message on the channel that delivered it"""
+        return self._settle_delivery(message, 'basic_reject', delivery_tag=message.delivery_tag,
+                                     requeue=requeue)
+
+    def _settle_delivery(self, message, method, **args):
+        chan = vars(message).get('amqp_channel') or self.chan
+        if not self.connected or chan is not self.chan:
+            # The broker put the message back in its queue when the old channel
+            # closed; its delivery tag would close the new channel.
+            self.log.warning("Not sending %s for delivery tag %s from a closed channel",
+                             method, args['delivery_tag'])
+            return defer.succeed(False)
+        return getattr(chan, method)(**args)
 
     def stopConnectionRetrying(self):
         """This will stop the factory from reconnecting

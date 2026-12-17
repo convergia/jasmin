@@ -241,20 +241,27 @@ class SMPPClientManagerPB(pb.Avatar):
             self.log.error('AMQP Broker channel is not yet ready')
             defer.returnValue(False)
 
-        # Fix prefetch limit per consumer to 1 to get correct throttling
-        yield self.amqpBroker.chan.basic_qos(prefetch_count=1)
-
-        # Declare queues
-        # First declare the messaging exchange (has no effect if its already declared)
-        yield self.amqpBroker.chan.exchange_declare(exchange='messaging', type='topic')
-        # submit.sm queue declaration and binding
         submit_sm_queue = 'submit.sm.%s' % c.id
         routing_key = 'submit.sm.%s' % c.id
-        self.log.info('Binding %s queue to %s route_key', submit_sm_queue, routing_key)
-        yield self.amqpBroker.named_queue_declare(queue=submit_sm_queue)
-        yield self.amqpBroker.chan.queue_bind(queue=submit_sm_queue,
-                                              exchange="messaging",
-                                              routing_key=routing_key)
+
+        @defer.inlineCallbacks
+        def declare_queue():
+            # Fix prefetch limit per consumer to 1 to get correct throttling
+            yield self.amqpBroker.chan.basic_qos(prefetch_count=1)
+
+            # Declare queues
+            # First declare the messaging exchange (has no effect if its already declared)
+            # Durable exchange and queue: queued messages survive a broker restart
+            yield self.amqpBroker.chan.exchange_declare(exchange='messaging', type='topic', durable=True)
+            # submit.sm queue declaration and binding
+            self.log.info('Binding %s queue to %s route_key', submit_sm_queue, routing_key)
+            yield self.amqpBroker.named_queue_declare(queue=submit_sm_queue, durable=True)
+            yield self.amqpBroker.chan.queue_bind(queue=submit_sm_queue,
+                                                  exchange="messaging",
+                                                  routing_key=routing_key)
+
+        yield declare_queue()
+        self.amqpBroker.register_setup('connector %s queue' % c.id, declare_queue)
 
         # Instanciate smpp client service manager
         serviceManager = SMPPClientService(c, self.config)
@@ -303,6 +310,8 @@ class SMPPClientManagerPB(pb.Avatar):
         # Stop the queue consumer
         self.log.debug('Stopping submit_sm_q consumer in connector [%s]', cid)
         yield self.perspective_connector_stop(cid)
+        if self.amqpBroker is not None:
+            self.amqpBroker.unregister_setup('connector %s queue' % cid)
 
         if self.delConnector(cid):
             self.log.info('Removed connector [%s]', cid)
@@ -370,6 +379,25 @@ class SMPPClientManagerPB(pb.Avatar):
         submit_sm_queue = 'submit.sm.%s' % connector['id']
         consumerTag = 'SMPPClientFactory-%s' % (connector['id'])
 
+        @defer.inlineCallbacks
+        def consume():
+            # Start a new consumer
+            yield self.amqpBroker.chan.basic_consume(queue=submit_sm_queue,
+                                                     no_ack=False, consumer_tag=consumerTag)
+
+            submit_sm_q = yield self.amqpBroker.client.queue(consumerTag)
+            self.log.info('%s is consuming from queue: %s', consumerTag, submit_sm_queue)
+
+            # Set callbacks for every consumed message from submit_sm_queue queue
+            d = submit_sm_q.get()
+            d.addCallback(connector['sm_listener'].submit_sm_callback).addErrback(
+                connector['sm_listener'].submit_sm_errback)
+
+            # Set connector data
+            connector['sm_listener'].setSubmitSmQ(submit_sm_q)
+            connector['consumer_tag'] = consumerTag
+            connector['submit_sm_q'] = submit_sm_q
+
         try:
             # Using the same consumerTag will prevent getting multiple consumers on the same queue
             # This can resolve the dark hole issue #234
@@ -379,27 +407,15 @@ class SMPPClientManagerPB(pb.Avatar):
                 self.log.debug('Stopping submit_sm_q consumer in connector [%s]', cid)
                 yield self.amqpBroker.chan.basic_cancel(consumer_tag=connector['consumer_tag'])
 
-            # Start a new consumer
-            yield self.amqpBroker.chan.basic_consume(queue=submit_sm_queue,
-                                                     no_ack=False, consumer_tag=consumerTag)
+            yield consume()
         except Exception as e:
             self.log.error('Error consuming from queue %s: %s', submit_sm_queue, e)
             defer.returnValue(False)
 
-        submit_sm_q = yield self.amqpBroker.client.queue(consumerTag)
-        self.log.info('%s is consuming from queue: %s', consumerTag, submit_sm_queue)
-
-        # Set callbacks for every consumed message from submit_sm_queue queue
-        d = submit_sm_q.get()
-        d.addCallback(connector['sm_listener'].submit_sm_callback).addErrback(
-            connector['sm_listener'].submit_sm_errback)
+        # A new channel after a broker reconnect starts without this consumer
+        self.amqpBroker.register_setup('connector %s consumer' % cid, consume)
 
         self.log.info('Started connector [%s]', cid)
-
-        # Set connector data
-        connector['sm_listener'].setSubmitSmQ(submit_sm_q)
-        connector['consumer_tag'] = consumerTag
-        connector['submit_sm_q'] = submit_sm_q
 
         # Set persistance state to False (pending for persistance)
         self.persisted = False
@@ -418,7 +434,9 @@ class SMPPClientManagerPB(pb.Avatar):
             self.log.error('Trying to stop a connector with an unknown cid: %s', cid)
             defer.returnValue(False)
 
-        # Stop the queue consumer
+        # Stop the queue consumer, also after any later broker reconnect
+        if self.amqpBroker is not None:
+            self.amqpBroker.unregister_setup('connector %s consumer' % cid)
         if connector['consumer_tag'] is not None:
             self.log.debug('Stopping submit_sm_q consumer in connector [%s]', cid)
             yield self.amqpBroker.chan.basic_cancel(consumer_tag=connector['consumer_tag'])
@@ -591,7 +609,14 @@ class SMPPClientManagerPB(pb.Avatar):
             expiration=validity_period,
             source_connector='httpapi' if source_connector == 'httpapi' else 'smppsapi',
             destination_cid=cid)
-        yield self.amqpBroker.publish(exchange='messaging', routing_key=pubQueueName, content=c)
+        try:
+            # The message is accepted only once the broker confirms it is stored
+            yield self.amqpBroker.publish(exchange='messaging', routing_key=pubQueueName, content=c,
+                                          confirm=True)
+        except Exception as e:
+            self.log.error('SubmitSmPDU [msgid:%s] not accepted, the broker did not confirm storing it: %r',
+                           c.properties['message-id'], e)
+            defer.returnValue(False)
 
         if source_connector == 'httpapi' and dlr_url is not None:
             # Enqueue DLR request in redis 'dlr' key if it is a httpapi request

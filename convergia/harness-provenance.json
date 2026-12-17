@@ -22,6 +22,8 @@
     "JE-DT4: the fixture SMSC (peer.js) keeps a refused receipt and sends it again on the next receipts call, as an SMSC does.",
     "JE-DT4: Lab setup opens its first AMQP connection with the retrying amqp_connection() helper; the broker healthcheck can pass before AMQP connections are accepted (the setup then ended BLOCKED). Lab-only fix.",
     "JE-02 JE-DT1: new scenario throttle-receipt (case.py, qualify-gateway.py SCENARIOS): HTTP level 3 and SMPP failure-only sends throttled by the provider must get receipts for the final outcome only; a send throttled until retries run out gets one failure receipt.",
-    "JE-02 JE-DT1: the fixture (peer.js) records HTTP receipt callbacks on its webhook under /dlr as http_dlr events, and a submit's dlr option may give the registered_delivery value (true stays 1). Lab.http_submit takes extra form fields."
+    "JE-02 JE-DT1: the fixture (peer.js) records HTTP receipt callbacks on its webhook under /dlr as http_dlr events, and a submit's dlr option may give the registered_delivery value (true stays 1). Lab.http_submit takes extra form fields.",
+    "JE-02 JE-DT2: the lab connector sets requeue_delay 2 (default 120), in line with its res_to 2, so a timed-out submit_sm is requeued within the scenario deadline. In the suite only response timeouts and long transaction errors use the default requeue delay.",
+    "JE-02 JE-DT2: multipart-response-timeout also requires the unanswered multipart message to be sent again with every part accepted and its content intact, after the marker message gets through."
   ]
 }

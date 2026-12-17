@@ -130,7 +130,10 @@ submit_error_retrial = {'ESME_RTHROTTLED': {'count': 3, 'delay': 1}}
                'gid qualification', 'uid qualification'], 'Successfully')
         c.edit('smppccm -a', ['cid labfake', 'host 127.0.0.1', 'port 2776',
             'username qualification', 'password ' + self.env['SMPP_PASSWORD'],
-            'submit_throughput 0', 'res_to 2', 'con_loss_delay 1', 'con_fail_delay 1'], 'Successfully')
+            # Lab timers are short: res_to 2 s, and a timed-out submit_sm is requeued
+            # after requeue_delay 2 s (default 120 s), so a stall shows within the deadline.
+            'submit_throughput 0', 'res_to 2', 'requeue_delay 2', 'con_loss_delay 1', 'con_fail_delay 1'],
+            'Successfully')
         c.command('smppccm -1 labfake')
         c.edit('mtrouter -a', ['type DefaultRoute', 'connector smppc(labfake)', 'rate 0'], 'Successfully')
         if self.name.startswith('mo-'):
@@ -475,7 +478,8 @@ def scenario(lab, name):
         assert not smpp_receipts, 'Failure receipt sent for a delivered SMPP message'
     elif name == 'multipart-response-timeout':
         lab.rpc('mode', mode='drop')
-        lab.http_submit(b'native-multipart-timeout-' * 20)
+        body = b'native-multipart-timeout-' * 20
+        lab.http_submit(body)
         wait(lambda: len(lab.events('mt')) >= 2, 'linked unanswered multipart reached upstream')
         time.sleep(4)  # beyond the isolated connector's two-second response timer
         before = len(lab.events('mt'))
@@ -485,6 +489,13 @@ def scenario(lab, name):
         wait(lambda: any(e['hex'] == marker.hex() and e['outcome'] == 'accepted' for e in lab.events('mt')[before:]),
              'consumer makes progress after multipart response timeout')
         lab.evidence['consumer_recovered'] = True
+        # The unanswered message is not lost: it is sent again, every part accepted.
+        def resent():
+            parts = [bytes.fromhex(e['hex']) for e in lab.events('mt')[before:]
+                     if e['outcome'] == 'accepted' and e['esm'] & 64]
+            return b''.join(p[6:] for p in sorted(parts, key=lambda p: p[5])) == body and parts
+        wait(resent, 'unanswered multipart sent again and accepted')
+        lab.evidence['multipart_resent_parts'] = len(resent())
     elif name == 'bounded-burst':
         bodies = [('burst-%03d' % i).encode() for i in range(100)]
         for body in bodies:

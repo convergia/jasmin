@@ -35,6 +35,7 @@ docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_dlr_mapping.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_inbound_confirms.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_throttled_receipts.py
+docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_multipart_timeout.py
 python convergia/qualification/scripts/test-gateway-qualification.py
 python convergia/qualification/scripts/qualify-gateway.py
 python convergia/qualification/scripts/api-smoke.py
@@ -64,6 +65,11 @@ test_throttled_receipts.py checks that an attempt the gateway will retry
 (for example ESME_RTHROTTLED) sends no receipt and keeps the receipt
 mapping, and that the final attempt gets its receipt. The lab run is
 `throttle-receipt`.
+
+test_multipart_timeout.py checks that an unanswered multipart message ends
+its long transaction at the response timer, so the listener requeues it
+instead of holding the connector. The lab run is
+`multipart-response-timeout`.
 
 On Linux/macOS pass the output of git rev-parse HEAD as SOURCE_COMMIT.
 Use a clean reviewed checkout. Record exact commit and image identity with

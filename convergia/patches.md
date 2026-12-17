@@ -96,3 +96,37 @@ Regression: `python convergia/test_broker_recovery.py` inside the image, plus
 the isolated suite (`queued-broker-crash` and `broker-reconnect`).
 Retirement: drop when upstream releases equivalent durability, confirms and
 reconnect handling and the full suite passes.
+
+## Delivery receipt mapping survives a Redis crash
+
+Base: Jasmin 0.11.1. Files: jasmin/managers/clients.py and configs.py.
+Recovery-point objective zero (JE-DT3):
+- A submit_sm that requests a receipt (HTTP dlr_url, or SMPP
+  registered_delivery) stores its `dlr:<msgid>` mapping and expiry in Redis
+  before the message is published, and waits for Redis to answer. Upstream
+  wrote the mapping after publishing without waiting, so a receipt could
+  arrive before its mapping, and the client got its message ID even when the
+  write never happened.
+- The submit_sm is refused, and the HTTP or SMPP client gets an error, when
+  Redis is not connected, the write fails, or Redis does not answer within
+  `[client-management] dlr_map_timeout` seconds (default 10). Without the
+  timeout the Redis client waits for a reconnect with no limit.
+- If the broker then refuses the message, the mapping is left to expire.
+- A crash between the two writes leaves a mapping without an expiry: a stale
+  key, never a missing one.
+The engine change alone does not survive a Redis crash: Redis must write
+every change to its append-only file before answering. The isolated suite
+runs Redis with `appendonly yes` and `appendfsync always`.
+Deployment (Convergia_SMPP JSM-DT4):
+- Switch the running Redis with `redis-cli CONFIG SET appendonly yes`, wait
+  until `INFO persistence` shows `aof_rewrite_in_progress:0`, then
+  `CONFIG SET appendfsync always`, then make it permanent in redis.conf
+  (`CONFIG REWRITE` or by hand). Setting `appendonly yes` in redis.conf and
+  restarting instead starts Redis empty: on Redis 6.0.16 it loads the empty
+  append-only file and ignores the snapshot, so every pending mapping is
+  lost (checked 2026-12-17).
+- The Redis data directory must survive a restart and a re-create.
+Regression: `python convergia/test_dlr_mapping.py` inside the image, plus the
+isolated suite (`redis-dlr-crash`).
+Retirement: drop when upstream stores the mapping before publishing and
+refuses the submit when it cannot, and the full suite passes.

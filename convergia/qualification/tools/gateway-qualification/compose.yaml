@@ -1,6 +1,9 @@
 services:
   rabbitmq:
     image: rabbitmq:3.9.27-alpine
+    # Run as rabbitmq so the root healthcheck cannot create a root-only
+    # .erlang.cookie before the server does (the server then exits with eacces).
+    user: rabbitmq
     healthcheck:
       test: [CMD, rabbitmq-diagnostics, -q, ping]
       interval: 2s
@@ -9,8 +12,10 @@ services:
     networks: [qualification]
   redis:
     image: redis:6.0.16-alpine
-    # Match the current lab persistence posture; do not improve it in the test.
-    command: [redis-server, --appendonly, 'no', --save, '900 1 300 10 60 10000']
+    # Match the gateway's Redis persistence; do not improve it in the test.
+    # JE-DT3 deployment contract: append-only file flushed on every write, so a
+    # write Redis has answered survives a crash (zero recovery-point objective).
+    command: [redis-server, --appendonly, 'yes', --appendfsync, always, --save, '900 1 300 10 60 10000']
     healthcheck:
       test: [CMD, redis-cli, ping]
       interval: 2s

@@ -39,6 +39,10 @@ class SMPPClientPBConfig(ConfigFile):
         self.log_date_format = self._get('client-management', 'log_date_format', '%Y-%m-%d %H:%M:%S')
         self.pickle_protocol = self._getint('client-management', 'pickle_protocol', 2)
 
+        # Seconds to wait for Redis to store a delivery receipt mapping before
+        # the submit_sm is refused
+        self.dlr_map_timeout = self._getint('client-management', 'dlr_map_timeout', 10)
+
 
 class SMPPClientSMListenerConfig(ConfigFile):
     """Config handler for 'sm-listener' section"""

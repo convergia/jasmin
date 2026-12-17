@@ -20,6 +20,8 @@
     "JE-DT4: new scenario broker-outage-inbound (case.py, qualify-gateway.py SCENARIOS): an MO and a receipt sent while the broker is down must be refused, and after the restart and the SMSC's resend each must reach the customer once.",
     "JE-DT4: fault requests take an optional action, kill (default, unchanged), stop (SIGKILL left down) or start; the controller accepts only those three, for rabbitmq or redis only. test-gateway-qualification.py checks it.",
     "JE-DT4: the fixture SMSC (peer.js) keeps a refused receipt and sends it again on the next receipts call, as an SMSC does.",
-    "JE-DT4: Lab setup opens its first AMQP connection with the retrying amqp_connection() helper; the broker healthcheck can pass before AMQP connections are accepted (the setup then ended BLOCKED). Lab-only fix."
+    "JE-DT4: Lab setup opens its first AMQP connection with the retrying amqp_connection() helper; the broker healthcheck can pass before AMQP connections are accepted (the setup then ended BLOCKED). Lab-only fix.",
+    "JE-02 JE-DT1: new scenario throttle-receipt (case.py, qualify-gateway.py SCENARIOS): HTTP level 3 and SMPP failure-only sends throttled by the provider must get receipts for the final outcome only; a send throttled until retries run out gets one failure receipt.",
+    "JE-02 JE-DT1: the fixture (peer.js) records HTTP receipt callbacks on its webhook under /dlr as http_dlr events, and a submit's dlr option may give the registered_delivery value (true stays 1). Lab.http_submit takes extra form fields."
   ]
 }

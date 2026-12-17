@@ -396,15 +396,16 @@ class SMPPClientSMListener:
             # the SMSC may get it twice, but the receipt mapping is never lost.
             forwarded = True
 
-            # Send DLR to DLRLookup
-            if r.response.status == CommandStatus.ESME_ROK:
-                dlr = DLR(pdu_type=r.response.id, msgid=msgid, status=r.response.status,
-                          smpp_msgid=r.response.params['message_id'])
-            else:
-                dlr = DLR(pdu_type=r.response.id, msgid=msgid, status=r.response.status)
-            if will_be_retried:
-                yield self.amqpBroker.publish(exchange='messaging', routing_key='dlr.submit_sm_resp', content=dlr)
-            else:
+            # Send DLR to DLRLookup, for the final attempt only. A retried
+            # attempt (for example ESME_RTHROTTLED) is not the outcome: a
+            # receipt for it would tell the customer the message failed, and
+            # DLRLookup would delete the receipt mapping the retry needs.
+            if not will_be_retried:
+                if r.response.status == CommandStatus.ESME_ROK:
+                    dlr = DLR(pdu_type=r.response.id, msgid=msgid, status=r.response.status,
+                              smpp_msgid=r.response.params['message_id'])
+                else:
+                    dlr = DLR(pdu_type=r.response.id, msgid=msgid, status=r.response.status)
                 forwarded = yield self.amqpBroker.publish_before_ack(
                     amqpMessage, exchange='messaging', routing_key='dlr.submit_sm_resp', content=dlr)
 

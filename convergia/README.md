@@ -34,6 +34,7 @@ docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_broker_recovery.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_dlr_mapping.py
 docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_inbound_confirms.py
+docker run --rm -v "${PWD}/convergia:/src/convergia:ro" -w /src convergia-jasmin-candidate:local python convergia/test_throttled_receipts.py
 python convergia/qualification/scripts/test-gateway-qualification.py
 python convergia/qualification/scripts/qualify-gateway.py
 python convergia/qualification/scripts/api-smoke.py
@@ -58,6 +59,11 @@ answered with success only once the broker stored them, and that the
 router, the receipt lookup and submit_sm_resp handling acknowledge only
 once their forward is confirmed. The outage itself is covered by
 `broker-outage-inbound`.
+
+test_throttled_receipts.py checks that an attempt the gateway will retry
+(for example ESME_RTHROTTLED) sends no receipt and keeps the receipt
+mapping, and that the final attempt gets its receipt. The lab run is
+`throttle-receipt`.
 
 On Linux/macOS pass the output of git rev-parse HEAD as SOURCE_COMMIT.
 Use a clean reviewed checkout. Record exact commit and image identity with

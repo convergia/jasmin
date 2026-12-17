@@ -26,7 +26,7 @@ SCENARIOS = (
     'mo-udh-duplicate-0', 'mo-udh-missing-0',
     'queued-gateway-crash', 'queued-broker-crash', 'redis-dlr-crash',
     'upstream-disconnect', 'broker-reconnect', 'upstream-throttle', 'multipart-response-timeout', 'bounded-burst',
-    'broker-outage-inbound',
+    'broker-outage-inbound', 'throttle-receipt',
 )
 
 

@@ -168,3 +168,28 @@ Regression: `python convergia/test_inbound_confirms.py` inside the image,
 plus the isolated suite (`broker-outage-inbound`).
 Retirement: drop when upstream confirms inbound and forwarded messages
 before acknowledging them and the full suite passes.
+
+## Receipts for a message the provider throttles
+
+Base: Jasmin 0.11.1 with the JE-DT4 patch. File: jasmin/managers/listeners.py
+(JE-02 JE-DT1). When the provider answers a submit_sm with an error listed
+in `[sm-listener] submit_error_retrial` (by default ESME_RTHROTTLED,
+ESME_RSYSERR, ESME_RMSGQFUL, ESME_RINVSCHED) and retries remain, the
+gateway requeues the message and now publishes no dlr.submit_sm_resp for
+that attempt. Only the final attempt (accepted, out of retries, or an
+error that is not retried) publishes it.
+Upstream published one for every attempt. For an HTTP send with receipt
+level 1 or 3, the receipt lookup then sent the customer a failure receipt
+(for example ESME_RTHROTTLED) and deleted the receipt mapping, so the
+level 1 and level 2 receipts of the retry the provider accepted were lost.
+An SMPP customer asking for failure-only receipts got a failure receipt
+for a message that was delivered. Upstream report:
+[jookies/jasmin#796](https://github.com/jookies/jasmin/issues/796), closed
+in 2019 without a change; upstream HEAD still publishes for every attempt.
+Customer-visible change: no receipt for an attempt that will be retried.
+A message that runs out of retries gets one failure receipt, for the last
+attempt.
+Regression: `python convergia/test_throttled_receipts.py` inside the image,
+plus the isolated suite (`throttle-receipt`).
+Retirement: drop when upstream stops publishing a receipt for a retried
+attempt and the full suite passes.

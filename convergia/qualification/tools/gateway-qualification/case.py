@@ -155,10 +155,10 @@ submit_error_retrial = {'ESME_RTHROTTLED': {'count': 3, 'delay': 1}}
         assert reply.get('id'), 'Accepted submit has no message ID'
         return reply['id']
 
-    def http_submit(self, body, coding=0):
+    def http_submit(self, body, coding=0, **extra):
         fields = {'username': 'qualification', 'password': self.env['SMPP_PASSWORD'],
                   'from': '15559990001', 'to': '15551230100', 'coding': str(coding),
-                  'hex-content': body.hex()}
+                  'hex-content': body.hex(), **extra}
         request = urllib.request.Request('http://127.0.0.1:1401/send',
             data=urllib.parse.urlencode(fields).encode('ascii'))
         with urllib.request.urlopen(request, timeout=8) as response:
@@ -424,6 +424,55 @@ def scenario(lab, name):
         lab.expect_mt([body])
         assert len(lab.events('mt')) == 2, 'Expected one rejection then one success'
         assert lab.events('mt')[0]['outcome'] == 'rejected', 'Fault was not exercised'
+    elif name == 'throttle-receipt':
+        # The provider throttles a message and the gateway retries it. The
+        # customer gets receipts for the final outcome only.
+        def settle(check, seconds=8):
+            try:
+                return wait(check, 'settle', seconds)
+            except AssertionError:
+                return None
+        def accepted(body):
+            return [e for e in lab.events('mt') if e['hex'] == body.hex() and e['outcome'] == 'accepted']
+        def http_receipts(msgid):
+            return sorted((e['level'], e['status']) for e in lab.events('http_dlr') if e['id'] == msgid)
+        dlr_fields = {'dlr': 'yes', 'dlr-url': 'http://127.0.0.1:2777/dlr', 'dlr-level': '3',
+                      'dlr-method': 'POST'}
+        # 1. HTTP, receipt level 3: throttled once, delivered on the retry.
+        lab.rpc('mode', mode='accept', reject=1)
+        body = b'http-throttled-then-delivered'
+        delivered = lab.http_submit(body, **dlr_fields).split('"')[1]
+        wait(lambda: accepted(body), 'throttled HTTP message accepted on retry')
+        # Without its receipt mapping the gateway saves no matching data; record that, do not stop.
+        settle(lambda: lab.redis.keys('queue-msgid:*'))
+        lab.rpc('receipts')
+        wait(lambda: lab.events('dlr_sent'), 'provider sent the receipt')
+        settle(lambda: ('2', 'DELIVRD') in http_receipts(delivered))
+        time.sleep(1)
+        delivered_receipts = http_receipts(delivered)
+        # 2. HTTP: throttled on every attempt (lab retrial count 3) until retries run out.
+        lab.rpc('mode', mode='accept', reject=3)
+        body = b'http-throttled-until-final'
+        failed = lab.http_submit(body, **dlr_fields).split('"')[1]
+        wait(lambda: len([e for e in lab.events('mt') if e['hex'] == body.hex()]) == 3,
+             'three throttled attempts reach the provider')
+        settle(lambda: http_receipts(failed))
+        time.sleep(2)
+        failed_receipts = http_receipts(failed)
+        # 3. SMPP, receipt requested for failure only: throttled once, delivered on the retry.
+        lab.rpc('mode', mode='accept', reject=1)
+        body = b'smpp-throttled-then-delivered'
+        smpp_id = lab.submit(body, dlr=2)
+        wait(lambda: accepted(body), 'throttled SMPP message accepted on retry')
+        time.sleep(3)
+        smpp_receipts = [e for e in lab.events('dlr') if e['receipt_id'] == smpp_id]
+        lab.evidence.update(http_delivered_receipts=delivered_receipts, http_failed_receipts=failed_receipts,
+                            smpp_failure_only_receipts=len(smpp_receipts))
+        assert delivered_receipts == [('1', 'ESME_ROK'), ('2', 'DELIVRD')], \
+            'Throttled then delivered HTTP message: wrong receipts'
+        assert failed_receipts == [('1', 'ESME_RTHROTTLED')], \
+            'HTTP message throttled until retries ran out: wrong receipts'
+        assert not smpp_receipts, 'Failure receipt sent for a delivered SMPP message'
     elif name == 'multipart-response-timeout':
         lab.rpc('mode', mode='drop')
         lab.http_submit(b'native-multipart-timeout-' * 20)

@@ -34,7 +34,7 @@ function options(input) {
   const result = {source_addr: input.source || '15559990001', source_addr_ton: 1, source_addr_npi: 1,
     destination_addr: input.destination || '15551230100', dest_addr_ton: 1, dest_addr_npi: 1,
     data_coding: input.coding || 0, esm_class: input.esm || 0,
-    registered_delivery: input.dlr ? 1 : 0, short_message: Buffer.from(input.hex || '', 'hex')};
+    registered_delivery: input.dlr === true ? 1 : (input.dlr || 0), short_message: Buffer.from(input.hex || '', 'hex')};
   if (input.sar_ref !== undefined) Object.assign(result, {sar_msg_ref_num: input.sar_ref,
     sar_total_segments: input.sar_total, sar_segment_seqnum: input.sar_seq});
   return result;
@@ -75,6 +75,13 @@ async function rpc(input) {
         req.on('data', chunk => { body += chunk; });
         req.on('end', () => {
           const form = new URLSearchParams(body);
+          if (req.url.startsWith('/dlr')) {
+            // HTTP delivery receipt callback (dlr-url), one event per receipt.
+            record({type: 'http_dlr', id: form.get('id'), level: form.get('level'),
+              status: form.get('message_status')});
+            res.end('ACK/Jasmin');
+            return;
+          }
           // Jasmin 0.11.1 sends coding as a single encoded octet in its HTTP callback.
           const dcs = form.get('coding');
           const coding = dcs && dcs.length === 1 && dcs.charCodeAt(0) < 10 ? dcs.charCodeAt(0) : Number(dcs);
